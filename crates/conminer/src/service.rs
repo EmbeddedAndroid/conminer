@@ -179,6 +179,8 @@ pub fn peerd(config: &Option<PathBuf>, data: &Option<PathBuf>) -> Result<()> {
         // The flag is how a worker that gave up tells this loop to start a fresh
         // one, without this loop having to reach into the thread.
         let mut relay_workers: HashMap<String, Arc<AtomicBool>> = HashMap::new();
+        let mut handshakes = PeerLogState::default();
+        let mut last_failed = 0;
         loop {
             if *rx.borrow_and_update() {
                 break;
@@ -264,12 +266,15 @@ pub fn peerd(config: &Option<PathBuf>, data: &Option<PathBuf>) -> Result<()> {
                     if let Err(e) = &handshake {
                         // A handshake that fails silently is why a placeholder
                         // row can sit in the table for ever, and why one node
-                        // shows up twice with no explanation anywhere.
-                        tracing::warn!(
-                            peer = %p.mcp_url,
-                            error = %e.message,
-                            "identity handshake failed: this peer stays a placeholder"
-                        );
+                        // shows up twice with no explanation anywhere. Logged
+                        // when the failure changes, not on every tick.
+                        if handshakes.changed(&p.mcp_url, &format!("failed: {}", e.message)) {
+                            tracing::warn!(
+                                peer = %p.mcp_url,
+                                error = %e.message,
+                                "identity handshake failed: this peer stays a placeholder"
+                            );
+                        }
                     }
                     if let Ok((reply, _)) = handshake {
                         let content = reply
@@ -299,12 +304,14 @@ pub fn peerd(config: &Option<PathBuf>, data: &Option<PathBuf>) -> Result<()> {
                         // ones. Measured: alpha ran with a config naming
                         // alpha, and appeared in its own fleet table.
                         if stated_id.as_deref() == Some(own_id.as_str()) {
-                            tracing::warn!(
-                                url = %p.mcp_url,
-                                "this peer is THIS node; dropping it rather than \
-                                 peering with myself"
-                            );
                             let _ = pr::forget(&mut reg, &p.instance_id);
+                            if handshakes.changed(&p.mcp_url, "self") {
+                                tracing::warn!(
+                                    url = %p.mcp_url,
+                                    "this peer is THIS node; dropping it rather than \
+                                     peering with myself"
+                                );
+                            }
                             continue;
                         }
                         if let (Some(name), Some(id)) = (
@@ -333,14 +340,23 @@ pub fn peerd(config: &Option<PathBuf>, data: &Option<PathBuf>) -> Result<()> {
                                 ser2net_host: host.clone(),
                                 ser2net_ports: vec![],
                             };
-                            tracing::info!(
-                                peer = %name,
-                                id = %adopted.instance_id,
-                                replacing = %p.instance_id,
-                                "adopting a peer's real identity"
-                            );
+                            // Every static peer is re-adopted on every tick;
+                            // only a new identity is news.
+                            if handshakes.changed(
+                                &p.mcp_url,
+                                &format!("adopted: {name} {}", adopted.instance_id),
+                            ) {
+                                tracing::info!(
+                                    peer = %name,
+                                    id = %adopted.instance_id,
+                                    replacing = %p.instance_id,
+                                    "adopting a peer's real identity"
+                                );
+                            }
                             pr::adopt_identity(&mut reg, &p.mcp_url, &adopted, Some(&host), now)?;
-                        } else if stated_id.is_none() {
+                        } else if stated_id.is_none()
+                            && handshakes.changed(&p.mcp_url, "no instance id")
+                        {
                             tracing::warn!(
                                 peer = %p.mcp_url,
                                 "this peer does not report an instance id (an older build?): it \
@@ -362,16 +378,21 @@ pub fn peerd(config: &Option<PathBuf>, data: &Option<PathBuf>) -> Result<()> {
                     // as a proxied copy of hardware we hold the tty for.
                     &identity.name,
                 ) {
-                    Ok(r) if r.rows_added > 0 || r.rows_gone > 0 || r.peers_failed > 0 => {
-                        tracing::info!(
-                            peers_ok = r.peers_ok,
-                            peers_failed = r.peers_failed,
-                            added = r.rows_added,
-                            gone = r.rows_gone,
-                            "fleet inventory changed"
-                        );
+                    // A failing peer fails on every tick: log the count when
+                    // it changes, not each time.
+                    Ok(r) => {
+                        let failed_changed =
+                            r.peers_failed != std::mem::replace(&mut last_failed, r.peers_failed);
+                        if r.rows_added > 0 || r.rows_gone > 0 || failed_changed {
+                            tracing::info!(
+                                peers_ok = r.peers_ok,
+                                peers_failed = r.peers_failed,
+                                added = r.rows_added,
+                                gone = r.rows_gone,
+                                "fleet inventory changed"
+                            );
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => tracing::warn!(error = %e.message, "inventory sync failed"),
                 }
                 // §P3. TELL THE PEERS WE CAN REACH WHO WE ARE.
@@ -1725,6 +1746,49 @@ mod listener_tests {
         let got = parse_listeners(table);
         assert!(got.contains(&5006));
         assert!(!got.contains(&8080), "harvested the remote port: {got:?}");
+    }
+}
+
+/// The last logged outcome per peer, so a loop that re-runs the same handshake
+/// every tick logs a peer's state when it changes rather than every time.
+#[derive(Default)]
+struct PeerLogState(HashMap<String, String>);
+
+impl PeerLogState {
+    fn changed(&mut self, peer: &str, state: &str) -> bool {
+        if self.0.get(peer).map(String::as_str) == Some(state) {
+            return false;
+        }
+        self.0.insert(peer.to_string(), state.to_string());
+        true
+    }
+}
+
+#[cfg(test)]
+mod peer_log_state_tests {
+    use super::PeerLogState;
+
+    #[test]
+    fn a_repeated_outcome_is_logged_once() {
+        let mut s = PeerLogState::default();
+        let url = "http://192.168.10.11:8090/mcp";
+        let fail = "failed: No route to host (os error 113)";
+        assert!(s.changed(url, fail));
+        for _ in 0..100 {
+            assert!(!s.changed(url, fail));
+        }
+    }
+
+    #[test]
+    fn a_changed_outcome_or_another_peer_is_logged() {
+        let mut s = PeerLogState::default();
+        let url = "http://192.168.10.11:8090/mcp";
+        assert!(s.changed(url, "failed: No route to host (os error 113)"));
+        assert!(s.changed("http://192.168.10.12:8090/mcp", "adopted: beta ddd296b3"));
+        assert!(s.changed(url, "adopted: gamma 1234"));
+        assert!(!s.changed(url, "adopted: gamma 1234"));
+        assert!(s.changed(url, "failed: No route to host (os error 113)"));
+        assert!(s.changed(url, "adopted: gamma 5678"));
     }
 }
 

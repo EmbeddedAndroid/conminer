@@ -123,6 +123,9 @@ changes behaviour without adding an entry (§14.9).
 - A console bound by `controller` to a controller that is not on the bus
   logged so from every resolver on every pass. It is now a refusal like the
   others (`bound_absent`): logged once and published as `controller_refusal`.
+- peerd logged a static peer's unchanged identity adoption, an unreachable
+  static peer's handshake failure and "fleet inventory changed" (whenever any
+  peer failed) on every inventory tick; it now logs each when it changes.
 
 - The provenance check compared the intended image against the epoch's *bound*
   image, which `set_image` had just written from the same claim. Every check
