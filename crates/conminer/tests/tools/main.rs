@@ -3146,3 +3146,53 @@ fn what_an_empty_probe_permits_diagnose_to_say_about_capture() {
         None
     );
 }
+
+/// The MCP surface of the refusal the dashboard shows: `list_devices` says
+/// why a claimed console has no controller, and a bound one says nothing.
+#[test]
+fn list_devices_says_why_a_console_has_no_controller() {
+    let rig = Rig::new();
+    let refused = "/dev/serial/by-id/usb-SecaAU_Ride_SX_suite_MCPLOOP-261116-012436-if00";
+    let bound = "/dev/serial/by-id/usb-FTDI_MCPBOUND_UART_MB0001-if00-port0";
+    let bantam = "/dev/serial/by-id/usb-Microchip_Technology_Inc._Bantam_MCPLOOP-if00";
+    {
+        let mut reg = rig.registry();
+        for (name, bp, port) in [
+            (refused, "pci-0000:00:14.0-usb-0:3.1.1:1.0", Some(5801)),
+            (bound, "pci-0000:00:14.0-usb-0:3.2.1:1.0-port0", Some(5802)),
+            (bantam, "pci-0000:00:14.0-usb-0:3.2.2:1.0", None),
+        ] {
+            let d = reg
+                .upsert_device(
+                    name,
+                    Some(bp),
+                    conminer_core::store::IdentityKind::ById,
+                    None,
+                    1_000,
+                )
+                .unwrap();
+            match port {
+                Some(p) => {
+                    reg.assign_port(d.id, p).unwrap();
+                }
+                None => reg.set_ignored(d.id, true).unwrap(),
+            }
+        }
+    }
+    let v = rig.call("list_devices", json!({"detail": true}));
+    let controls_of = |name: &str| -> Value {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["canonical"] == name)
+            .map(|d| d["controls"].clone())
+            .unwrap_or(Value::Null)
+    };
+    let c = controls_of(bound);
+    assert!(c["controller_port"].is_string(), "precondition: {c}");
+    assert!(c["controller_refusal"].is_null(), "{c}");
+    let c = controls_of(refused);
+    assert!(c["controller_port"].is_null(), "{c}");
+    assert_eq!(c["controller_refusal"]["reason"], "other_branch", "{c}");
+}

@@ -150,7 +150,9 @@ pub fn controls_for(
     present: &[(String, Option<String>)],
 ) -> Value {
     let names = || present.iter().map(|(n, p)| (n.as_str(), p.as_deref()));
-    let controller_port = cfg.controller_port_for(&d.canonical, d.by_path.as_deref(), names());
+    let binding = cfg.resolve_controller(&d.canonical, d.by_path.as_deref(), names());
+    let controller_refusal = binding.as_ref().err().map(|r| r.to_json());
+    let controller_port = binding.ok().flatten();
     // The controller's registry row is deliberately never advertised: it serves
     // no console, and re-exporting an unserved device once handed peers local
     // ports pointing at nothing. But a peer still has to NAME the board, and the
@@ -174,6 +176,9 @@ pub fn controls_for(
         ),
         // One probe per remote BOARD instead of one per remote console.
         "controller_port": controller_port,
+        // Why a console a profile claims has no controller, so a peer can
+        // show it without resolving our hardware.
+        "controller_refusal": controller_refusal,
         "controller_label": controller_label,
         "has_power_hook": cfg
             .power_hook_for_at(

@@ -1270,6 +1270,7 @@ fn dash_console(canonical: &str, controller_port: &str) -> conminer::dash::DashD
         power: None,
         controller: Some("bantam".into()),
         controller_port: Some(controller_port.into()),
+        controller_refusal: None,
         controller_label: None,
         controller_tags: Default::default(),
         is_file: false,

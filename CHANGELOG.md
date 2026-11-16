@@ -117,6 +117,9 @@ changes behaviour without adding an entry (§14.9).
   and 10 KB/s from peerd on a bench with 66 such rows, which filled the
   host disk. The refusal is now logged once per console and reason, and
   again when the reason changes or a refused console returns.
+- A refused controller binding was visible only in the logs. It is now
+  published as `controller_refusal` on `/api/devices`, in `list_devices`
+  `controls`, in the peer inventory and on the dashboard card.
 
 - The provenance check compared the intended image against the epoch's *bound*
   image, which `set_image` had just written from the same claim. Every check

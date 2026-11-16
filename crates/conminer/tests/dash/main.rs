@@ -2480,6 +2480,7 @@ fn console(
         power: None,
         controller: Some(profile.into()),
         controller_port: controller_port.map(str::to_string),
+        controller_refusal: None,
         controller_label: None,
         controller_tags: Default::default(),
         is_file: false,
@@ -4643,4 +4644,88 @@ fn a_gone_board_is_not_drawn_in_the_chassis_now_on_its_old_port() {
             assert_eq!(adapter, "2.2", "board A keeps its chassis ({name}): {d}");
         }
     }
+}
+
+/// dashd logged "a matching controller exists but on a different USB branch"
+/// for every row on every refresh until its container log filled the disk.
+/// The refusal stays on the page as a fact, and the log says it once.
+#[test]
+fn a_refused_console_shows_its_refusal_and_logs_it_once() {
+    let mut cfg = Config::default();
+    cfg.dashboard.refresh_ms = 100;
+    let rig = Rig::start(cfg);
+    let console = "/dev/serial/by-id/usb-SecaAU_Ride_SX_suite_DASHLOOP-261116-012436-if00";
+    let bantam = "/dev/serial/by-id/usb-Microchip_Technology_Inc._Bantam_DASHLOOP-if00";
+    // Different hubs (3.1 vs 3.2): the Bantam drives another board.
+    rig.add_device_at(
+        console,
+        Some("pci-0000:00:14.0-usb-0:3.1.1:1.0"),
+        Some(5701),
+    );
+    rig.add_device_at(bantam, Some("pci-0000:00:14.0-usb-0:3.2.2:1.0"), None);
+
+    let row_of = |v: &serde_json::Value| -> serde_json::Value {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["canonical"] == console)
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    };
+    let v = rig.until("the console's refusal to be published", |v| {
+        row_of(v)["controller_refusal"].is_object()
+    });
+    let row = row_of(&v);
+    assert_eq!(row["controller_refusal"]["reason"], "other_branch", "{row}");
+    assert!(
+        row["controller_refusal"]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("different USB branch"),
+        "{row}"
+    );
+    assert!(row["controller_port"].is_null(), "{row}");
+    assert_eq!(row["has_power_hook"], false, "{row}");
+
+    let start = conminer_core::config::refusal_counts(console);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while conminer_core::config::refusal_counts(console).refused < start.refused + 20 {
+        assert!(
+            Instant::now() < deadline,
+            "the dashboard stopped refreshing"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let n = conminer_core::config::refusal_counts(console);
+    assert_eq!(n.reported, 1, "one refusal, one log line: {n:?}");
+}
+
+/// The refusal is about this console's board, so a console whose controller
+/// is on its own hub carries none.
+#[test]
+fn a_bound_console_publishes_no_refusal() {
+    let rig = Rig::start(Config::default());
+    let console = "/dev/serial/by-id/usb-FTDI_DASHBOUND_UART_DB0001-if00-port0";
+    let bantam = "/dev/serial/by-id/usb-Microchip_Technology_Inc._Bantam_DASHBOUND-if00";
+    rig.add_device_at(
+        console,
+        Some("pci-0000:00:14.0-usb-0:3.3.1:1.0"),
+        Some(5702),
+    );
+    rig.add_device_at(bantam, Some("pci-0000:00:14.0-usb-0:3.3.2:1.0"), None);
+    let v = rig.until("the console binds its controller", |v| {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["canonical"] == console && d["controller_port"].is_string())
+    });
+    let row = v["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["canonical"] == console)
+        .unwrap();
+    assert!(row.get("controller_refusal").is_none(), "{row}");
 }

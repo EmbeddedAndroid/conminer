@@ -269,6 +269,13 @@ pub struct DashDevice {
     /// property of the CONTROLLER INSTANCE, so that is what the answer may be
     /// shared across, and nothing wider.
     pub controller_port: Option<String>,
+    /// Why a controller profile claims this console and none was bound:
+    /// `{reason, detail, ...}` from [`ControllerRefusal::to_json`], or the
+    /// owner's answer for a peer's board.
+    ///
+    /// [`ControllerRefusal::to_json`]: conminer_core::config::ControllerRefusal::to_json
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller_refusal: Option<serde_json::Value>,
     /// The controller ROW's own name and labels, when it is one of ours.
     ///
     /// The controller is not a card on this page (it captures nothing, so it is
@@ -360,6 +367,7 @@ impl Default for DashDevice {
             power: None,
             controller: None,
             controller_port: None,
+            controller_refusal: None,
             controller_label: None,
             controller_tags: Default::default(),
             is_file: false,
@@ -736,6 +744,7 @@ impl Dash {
             .iter()
             .map(|d| {
                 let att = attachments.get(&d.canonical);
+                let mut controller_refusal = None;
                 let controller_port = match &d.node {
                     // A REMOTE ROW NEVER RESOLVES AGAINST LOCAL HARDWARE.
                     //
@@ -749,14 +758,25 @@ impl Dash {
                     // exact failure the per-instance grouping exists to prevent;
                     // across hosts it is worse, because nothing on this bench
                     // can contradict it.
-                    Some(owner) => remote_str(d, "controller_port")
-                        .flatten()
-                        .map(|p| format!("peer:{owner}/{p}")),
-                    None => self.config.controller_port_for(
-                        &d.canonical,
-                        d.by_path.as_deref(),
-                        present.iter().map(|(n, p)| (n.as_str(), p.as_deref())),
-                    ),
+                    Some(owner) => {
+                        controller_refusal = remote_controls(d, "controller_refusal")
+                            .filter(|v| v.is_object())
+                            .cloned();
+                        remote_str(d, "controller_port")
+                            .flatten()
+                            .map(|p| format!("peer:{owner}/{p}"))
+                    }
+                    None => self
+                        .config
+                        .resolve_controller(
+                            &d.canonical,
+                            d.by_path.as_deref(),
+                            present.iter().map(|(n, p)| (n.as_str(), p.as_deref())),
+                        )
+                        .unwrap_or_else(|r| {
+                            controller_refusal = Some(r.to_json());
+                            None
+                        }),
                 };
                 // The controller's OWN registry row, for its own name/labels.
                 let controller_row = controller_port
@@ -899,6 +919,7 @@ impl Dash {
                     // correction that stopped one board reporting another's
                     // power locally, applied across the fleet.
                     controller_port: controller_port.clone(),
+                    controller_refusal,
                     // A peer's controller is named by its owner. The local
                     // lookup below is gated on `d.node.is_none()` because the
                     // controller's row lives on the owning node and is never

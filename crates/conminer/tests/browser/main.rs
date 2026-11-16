@@ -3511,3 +3511,34 @@ fn held_modes_screenshot() {
         eprintln!("wrote {}", out.display());
     }
 }
+
+/// The web half of the refusal: a console whose only matching controller is
+/// on another board's hub says so on its card, in words.
+#[test]
+fn the_page_says_why_a_console_has_no_controller() {
+    let _serial = one_browser_at_a_time();
+    let Some(bin) = chromium() else {
+        eprintln!("SKIP: no chromium in this image");
+        return;
+    };
+    let console = "/dev/serial/by-id/usb-SecaAU_Ride_SX_suite_PAGELOOP-261116-012436-if00";
+    let bantam = "/dev/serial/by-id/usb-Microchip_Technology_Inc._Bantam_PAGELOOP-if00";
+    let rig = Rig::start_at(&[
+        (console, "pci-0000:00:14.0-usb-0:3.1.1:1.0"),
+        (bantam, "pci-0000:00:14.0-usb-0:3.2.2:1.0"),
+    ]);
+    rig.until_api("the refusal to be published", |b| {
+        b.contains("\"controller_refusal\"")
+    });
+    let body = strip_scripts(&render(&bin, &format!("{}/?nostream=1", rig.base)));
+    assert!(
+        body.contains("PAGELOOP-261116"),
+        "precondition: the console renders:\n{}",
+        &body[..body.len().min(2000)]
+    );
+    assert!(
+        body.contains("no controller: only on another USB branch"),
+        "the card must say why it has no power buttons:\n{}",
+        &body[..body.len().min(3000)]
+    );
+}

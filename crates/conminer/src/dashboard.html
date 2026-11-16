@@ -1039,6 +1039,16 @@ async function saveMeta(el, url, body, what) {
   }
 }
 
+// A claimed console with no controller has no power buttons, and the reason
+// is a refusal (binding would actuate another board), not a fault.
+function refusalText(r) {
+  if (!r) return "";
+  return {
+    other_branch: "no controller: only on another USB branch",
+    shared_hub: "no controller: several boards share this hub",
+  }[r.reason] || "no controller: refused";
+}
+
 /// The device's label: click to edit, Enter to keep, Escape to abandon.
 ///
 /// An empty value clears it -- the way to take a label off is the same control
@@ -1595,7 +1605,8 @@ function renderCards(devices, grid, panelled) {
     // a steady lab is calm.
     // Presence is in the signature so unplugging and replugging FLASHES the
     // card. It is the single most interesting thing that can happen to a row.
-    const sig = JSON.stringify([d.state, d.present, d.port, d.ignored, d.line]);
+    const sig = JSON.stringify([d.state, d.present, d.port, d.ignored, d.line,
+      d.controller_refusal && d.controller_refusal.reason]);
     if (state.prev.has(d.device) && state.prev.get(d.device) !== sig) {
       card.classList.add("changed");
     }
@@ -1632,8 +1643,10 @@ function renderCards(devices, grid, panelled) {
     // IN WORDS, NOT ONLY IN COLOUR. A dimmed card and a grey dot are the same
     // to anyone who does not already know the convention, and this row may be
     // hardware that came out of the rack days ago.
-    sub.textContent = [d.line, d.present ? (d.capture_state || d.state) : "not connected", identity]
+    sub.textContent = [d.line, d.present ? (d.capture_state || d.state) : "not connected", identity,
+      refusalText(d.controller_refusal)]
       .filter(Boolean).join(" · ");
+    if (d.controller_refusal) sub.title = d.controller_refusal.detail || "";
     card.appendChild(sub);
 
     card.appendChild(tagStrip(d.device, d.tags, d.target));
