@@ -111,6 +111,12 @@ changes behaviour without adding an entry (§14.9).
 - Two matching controllers on one console's hub (two boards' harnesses on
   one hub) bound the first one found; the binding now refuses rather than
   guess which board it powers.
+- A console refused a controller (matching controllers only on other USB
+  branches, or two on its own hub) logged the refusal from every resolver
+  on every dashboard refresh and inventory sync: about 50 KB/s from dashd
+  and 10 KB/s from peerd on a bench with 66 such rows, which filled the
+  host disk. The refusal is now logged once per console and reason, and
+  again when the reason changes or a refused console returns.
 
 - The provenance check compared the intended image against the epoch's *bound*
   image, which `set_image` had just written from the same claim. Every check

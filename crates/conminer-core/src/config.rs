@@ -1772,6 +1772,117 @@ pub fn topology_group(by_path: Option<&str>) -> Option<String> {
     }
 }
 
+/// Why a console that a controller profile claims was bound to no controller.
+///
+/// Both are deliberate refusals, not faults: binding would actuate a board
+/// that topology cannot prove is this console's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum ControllerRefusal {
+    /// Matching controllers are present, all on other USB branches.
+    OtherBranch,
+    /// More than one controller adapter shares this console's hub.
+    SharedHub { controllers: Vec<String> },
+}
+
+impl ControllerRefusal {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::OtherBranch => "other_branch",
+            Self::SharedHub { .. } => "shared_hub",
+        }
+    }
+
+    pub fn detail(&self) -> String {
+        match self {
+            Self::OtherBranch => "a matching controller exists but on a different USB branch; \
+                                  refusing to bind it: that would actuate another board"
+                .to_string(),
+            Self::SharedHub { controllers } => format!(
+                "more than one matching controller shares this console's USB hub ({}); \
+                 refusing to guess which board it powers: give each board's consoles their \
+                 own power hook in conminer.toml, or put each harness on its own hub",
+                controllers.join(", ")
+            ),
+        }
+    }
+
+    /// The refusal as published on the dashboard, `/api/devices`,
+    /// `list_devices` and the peer inventory.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("detail".into(), self.detail().into());
+        }
+        v
+    }
+}
+
+#[derive(Default)]
+struct RefusalSeen {
+    refusal: Option<ControllerRefusal>,
+    present: bool,
+    counts: RefusalCounts,
+}
+
+/// Per console, for this process: how many resolutions refused it, and how
+/// many of those were logged.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RefusalCounts {
+    pub refused: u64,
+    pub reported: u64,
+}
+
+fn refusal_ledger() -> &'static std::sync::Mutex<std::collections::HashMap<String, RefusalSeen>> {
+    static LEDGER: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, RefusalSeen>>,
+    > = std::sync::OnceLock::new();
+    LEDGER.get_or_init(Default::default)
+}
+
+/// Log a controller refusal when it is news: the first time a console is
+/// refused, when the reason changes, and when a refused console comes back
+/// after leaving the bus. Process-wide, because every service resolves
+/// controllers from its own loop and a per-call log is one line per row per
+/// pass.
+fn report_refusal(console: &str, refusal: Option<&ControllerRefusal>, present: bool) {
+    let mut ledger = refusal_ledger().lock().unwrap_or_else(|e| e.into_inner());
+    // Only consoles that have been refused are tracked; most rows never are.
+    if !ledger.contains_key(console) {
+        if refusal.is_none() {
+            return;
+        }
+        ledger.insert(console.to_string(), RefusalSeen::default());
+    }
+    let Some(seen) = ledger.get_mut(console) else {
+        return;
+    };
+    let news = match refusal {
+        Some(r) => seen.refusal.as_ref() != Some(r) || (present && !seen.present),
+        None => false,
+    };
+    seen.refusal = refusal.cloned();
+    seen.present = present;
+    if refusal.is_some() {
+        seen.counts.refused += 1;
+    }
+    if !news {
+        return;
+    }
+    seen.counts.reported += 1;
+    if let Some(r) = refusal {
+        tracing::warn!(console = %console, reason = r.reason(), "{}", r.detail());
+    }
+}
+
+pub fn refusal_counts(console: &str) -> RefusalCounts {
+    refusal_ledger()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(console)
+        .map_or_else(RefusalCounts::default, |s| s.counts)
+}
+
 impl Config {
     /// Parse without range validation.
     ///
@@ -2729,17 +2840,50 @@ impl Config {
     /// Falls back to name matching when topology is unknown (an adapter with no
     /// by-path, or a single-board bench), so this never makes things worse than
     /// they were.
+    ///
+    /// A refusal is reported through [`report_refusal`], once per console and
+    /// reason: this runs for every registry row on every dashboard refresh and
+    /// inventory sync, several times per row.
     pub fn controller_port_for<'a>(
         &self,
         canonical: &str,
         by_path: Option<&str>,
         present: impl IntoIterator<Item = (&'a str, Option<&'a str>)> + Clone,
     ) -> Option<String> {
-        let c = self.controller_for(canonical)?;
+        self.resolve_controller(canonical, by_path, present)
+            .ok()
+            .flatten()
+    }
+
+    /// [`controller_port_for`], keeping the refusal so a caller can publish it.
+    pub fn resolve_controller<'a>(
+        &self,
+        canonical: &str,
+        by_path: Option<&str>,
+        present: impl IntoIterator<Item = (&'a str, Option<&'a str>)> + Clone,
+    ) -> std::result::Result<Option<String>, ControllerRefusal> {
+        let self_present = present.clone().into_iter().any(|(n, _)| n == canonical);
+        let binding = self.controller_binding(canonical, by_path, present);
+        report_refusal(canonical, binding.as_ref().err(), self_present);
+        binding
+    }
+
+    /// [`resolve_controller`] without the report: the controller this console
+    /// binds, `Ok(None)` when no controller matches at all, or why a matching
+    /// one was refused.
+    pub fn controller_binding<'a>(
+        &self,
+        canonical: &str,
+        by_path: Option<&str>,
+        present: impl IntoIterator<Item = (&'a str, Option<&'a str>)> + Clone,
+    ) -> std::result::Result<Option<String>, ControllerRefusal> {
+        let Some(c) = self.controller_for(canonical) else {
+            return Ok(None);
+        };
         if let Some(bound) = self
             .bound_controller_present(canonical, present.clone().into_iter().map(|(name, _)| name))
         {
-            return bound;
+            return Ok(bound);
         }
         let mine = topology_group(by_path);
 
@@ -2761,17 +2905,12 @@ impl Config {
             adapters.sort_unstable();
             adapters.dedup();
             if adapters.len() > 1 {
-                tracing::warn!(
-                    console = %canonical,
-                    controllers = %adapters.join(", "),
-                    "more than one matching controller shares this console's USB hub; \
-                     refusing to guess which board it powers: give each board's consoles \
-                     their own power hook in conminer.toml, or put each harness on its own hub"
-                );
-                return None;
+                return Err(ControllerRefusal::SharedHub {
+                    controllers: adapters.iter().map(|a| a.to_string()).collect(),
+                });
             }
             if let Some(name) = local.first() {
-                return Some(name.to_string());
+                return Ok(Some(name.to_string()));
             }
             // A controller matching by name but sitting on ANOTHER board is not
             // a fallback -- it is the wrong board. Say so rather than guess.
@@ -2780,19 +2919,14 @@ impl Config {
                 .into_iter()
                 .any(|(name, bp)| glob_match(&c.match_glob, name) && topology_group(bp).is_some())
             {
-                tracing::warn!(
-                    console = %canonical,
-                    "a matching controller exists but on a different USB branch; \
-                     refusing to bind it -- that would actuate another board"
-                );
-                return None;
+                return Err(ControllerRefusal::OtherBranch);
             }
         }
 
-        present
+        Ok(present
             .into_iter()
             .find(|(name, _)| glob_match(&c.match_glob, name))
-            .map(|(name, _)| name.to_string())
+            .map(|(name, _)| name.to_string()))
     }
 
     /// Is this by-id name one conminer is allowed to open? (§16 exclude list.)

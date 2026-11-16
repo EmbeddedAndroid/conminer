@@ -1248,3 +1248,148 @@ fn a_bound_controller_decides_the_profile() {
         Some("bantam")
     );
 }
+
+/// A console whose only matching controller sits on another board's hub, and
+/// that controller, as `present_on_this_host` hands them to every resolver.
+fn refused_bench(console: &'static str) -> Vec<(&'static str, Option<&'static str>)> {
+    vec![
+        (console, Some("pci-0000:00:14.0-usb-0:3.1.1:1.0-port0")),
+        (
+            "usb-Microchip_Technology_Inc._Bantam_OTHERB0001-if00",
+            Some("pci-0000:00:14.0-usb-0:3.2.2:1.0"),
+        ),
+    ]
+}
+
+fn resolve_all(cfg: &Config, console: &str, present: &[(&str, Option<&str>)], passes: usize) {
+    let bp = present
+        .iter()
+        .find(|(n, _)| *n == console)
+        .and_then(|(_, p)| *p);
+    for _ in 0..passes {
+        // What one dashboard refresh and one inventory sync do per row.
+        let _ = cfg.controller_port_for(console, bp, present.iter().copied());
+        let _ = cfg.power_hook_for_at(console, console, bp, present.iter().copied());
+        let _ = cfg.boot_modes_for_at(console, console, bp, present.iter().copied());
+        let _ = cfg.controller_for_at(console, bp, present.iter().copied());
+    }
+}
+
+/// dashd resolved this refusal for every registry row on every refresh,
+/// several times per row, and logged it each time until the container log
+/// filled the disk. The refusal is right; it is one fact, logged once.
+#[test]
+fn a_refused_console_is_reported_once_however_often_it_is_resolved() {
+    let console = "usb-FTDI_LogloopA_UART_LLA0001-if00-port0";
+    let present = refused_bench(console);
+    let cfg = Config::default();
+    assert!(
+        cfg.controller_for(console).is_some(),
+        "a profile must claim the console, or nothing is refused"
+    );
+    assert_eq!(
+        cfg.controller_binding(console, present[0].1, present.iter().copied()),
+        Err(conminer_core::config::ControllerRefusal::OtherBranch),
+    );
+
+    resolve_all(&cfg, console, &present, 50);
+
+    let n = conminer_core::config::refusal_counts(console);
+    assert!(n.refused >= 50, "every pass must have refused it: {n:?}");
+    assert_eq!(n.reported, 1, "{n:?}");
+}
+
+#[test]
+fn a_new_refused_console_is_still_reported() {
+    let first = "usb-FTDI_LogloopB_UART_LLB0001-if00-port0";
+    let second = "usb-SecaAU_Ride_SX_suite_LOGLOOP-261116-012436-if00";
+    let cfg = Config::default();
+    resolve_all(&cfg, first, &refused_bench(first), 10);
+    resolve_all(&cfg, second, &refused_bench(second), 10);
+    assert_eq!(conminer_core::config::refusal_counts(first).reported, 1);
+    assert_eq!(
+        conminer_core::config::refusal_counts(second).reported,
+        1,
+        "a console seen for the first time must be reported, not swallowed"
+    );
+}
+
+#[test]
+fn a_refusal_whose_reason_changes_is_reported_again() {
+    let console = "usb-FTDI_LogloopC_UART_LLC0001-if00-port0";
+    let cfg = Config::default();
+    let other_branch = refused_bench(console);
+    // Two boards' controllers now share the console's own hub.
+    let mut shared_hub = other_branch.clone();
+    shared_hub.push((
+        "usb-Microchip_Technology_Inc._Bantam_SHAREA0001-if00",
+        Some("pci-0000:00:14.0-usb-0:3.1.2:1.0"),
+    ));
+    shared_hub.push((
+        "usb-Microchip_Technology_Inc._Bantam_SHAREB0001-if00",
+        Some("pci-0000:00:14.0-usb-0:3.1.3:1.0"),
+    ));
+    assert!(matches!(
+        cfg.controller_binding(console, other_branch[0].1, shared_hub.iter().copied()),
+        Err(conminer_core::config::ControllerRefusal::SharedHub { .. })
+    ));
+
+    resolve_all(&cfg, console, &other_branch, 5);
+    resolve_all(&cfg, console, &shared_hub, 5);
+    assert_eq!(conminer_core::config::refusal_counts(console).reported, 2);
+    resolve_all(&cfg, console, &other_branch, 5);
+    assert_eq!(conminer_core::config::refusal_counts(console).reported, 3);
+}
+
+#[test]
+fn a_refused_console_that_leaves_and_returns_is_reported_again() {
+    let console = "usb-FTDI_LogloopD_UART_LLD0001-if00-port0";
+    let cfg = Config::default();
+    let plugged = refused_bench(console);
+    let bp = plugged[0].1;
+    let unplugged: Vec<_> = plugged[1..].to_vec();
+
+    resolve_all(&cfg, console, &plugged, 5);
+    // Gone: the row is still resolved (a switched-off board keeps its
+    // buttons), and the refusal stays the same fact.
+    for _ in 0..5 {
+        let _ = cfg.controller_port_for(console, bp, unplugged.iter().copied());
+    }
+    assert_eq!(conminer_core::config::refusal_counts(console).reported, 1);
+    resolve_all(&cfg, console, &plugged, 5);
+    assert_eq!(conminer_core::config::refusal_counts(console).reported, 2);
+}
+
+#[test]
+fn a_bound_console_is_never_reported_and_a_later_refusal_is() {
+    let console = "usb-FTDI_LogloopE_UART_LLE0001-if00-port0";
+    let cfg = Config::default();
+    let bound = vec![
+        (console, Some("pci-0000:00:14.0-usb-0:3.4.1:1.0-port0")),
+        (
+            "usb-Microchip_Technology_Inc._Bantam_SAMEE0001-if00",
+            Some("pci-0000:00:14.0-usb-0:3.4.2:1.0"),
+        ),
+    ];
+    assert!(
+        cfg.controller_port_for(console, bound[0].1, bound.iter().copied())
+            .is_some(),
+        "precondition: the controller on its own hub binds"
+    );
+    resolve_all(&cfg, console, &bound, 5);
+    assert_eq!(
+        conminer_core::config::refusal_counts(console),
+        Default::default()
+    );
+
+    // The board's controller is unplugged; another board's is on the bench.
+    let refused = vec![
+        bound[0],
+        (
+            "usb-Microchip_Technology_Inc._Bantam_OTHERE0001-if00",
+            Some("pci-0000:00:14.0-usb-0:3.5.2:1.0"),
+        ),
+    ];
+    resolve_all(&cfg, console, &refused, 5);
+    assert_eq!(conminer_core::config::refusal_counts(console).reported, 1);
+}
