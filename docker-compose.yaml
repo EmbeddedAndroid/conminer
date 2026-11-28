@@ -26,6 +26,9 @@ x-conminer-image: &conminer-image
 
 x-common: &common
   restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: "100m", max-file: "3"}
   environment:
     CONMINER_CONFIG: /etc/conminer/conminer.toml
     CONMINER_DATA: /var/lib/conminer
@@ -161,6 +164,9 @@ services:
     image: conminer:${CONMINER_VERSION:-0.2.0}
     container_name: conminer-peerd
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "100m", max-file: "3"}
     network_mode: host
     environment:
       RUST_LOG: ${CONMINER_LOG_LEVEL:-info}
