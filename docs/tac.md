@@ -109,3 +109,52 @@ A board whose `.tcnf` names its product in `usb_descriptor` loads from
 `battery` and `pkey` select the MTP sequences, anything else the RIDE ones.
 It also needs a controller profile whose glob matches the product string in
 the by-id name.
+
+## PSoC TACs
+
+Some TACs carry a PSoC instead of FTDI GPIO channels. The PSoC enumerates
+as a Qualcomm "Embedded Power Measurement (EPM)" device (`05c6:9302`) and
+takes text commands on its CDC ACM interface; the board's UARTs are a stock
+FT4232H (`Quad RS232-HS`) beside it on the harness hub. The `tac-psoc`
+profile drives it with `conminer psoc-power`, the vendor pytac protocol
+without the interpreter: a carriage return wakes a `CMD >> ` prompt, each
+`pin <value> <number>` must be answered `ok`, and a missing or refused
+answer stops the sequence and fails the hook. Before any pin is written the
+hook reads `getboardid` and refuses a board id it has no pin map for.
+
+| Board id | Vendor config | Board | Modes |
+|---|---|---|---|
+| 82 | `TAC_PSOC_82.tcnf` (SHIKRA PSOC) | Eliza EVK | EDL |
+
+Sequences are the vendor script's, with values as pytac writes them (its
+`PsocPin.set` ignores `inverted`, so `battery 1` cuts the battery):
+
+    off:  battery 1; usb0 1; pkey 0; volup 0; voldn 0; pedl 0
+    on:   off; delay 500 + off_settle; battery 0; delay 900; usb0 0;
+          delay 30; pkey 1; delay 800; pkey 0
+    EDL:  off with pedl 1; the same power-up; pkey 1; delay 1300; pkey 0;
+          pedl 0
+    clear: pedl 0; volup 0; voldn 0; pkey 0
+
+`usb1` is disabled in the config and skipped. EDL releases its strap itself,
+so the board is in EDL when `boot_mode EDL` returns and nothing is held
+across the next boot: `normal_boot` is `mode clear` and a power cycle.
+UEFI and FASTBOOT exist in the vendor script but are not offered until they
+are measured on a board. The PSoC cannot read a pin back and the board has
+no sense line, so `power-state` answers `unknown` without opening the port;
+`diagnose` is what tells off from EDL from a silent prompt.
+
+`conminer psoc-power <on|off|cycle|mode EDL|mode clear> --port <PSoC> --dry-run`
+prints the pin writes without opening anything; `id` reads the board id and
+firmware version.
+
+The PSoC is kept out of discovery: ser2net holding it would split the
+replies the hook waits for, so nothing can send it raw commands through a
+console any more.
+
+### Flashing
+
+Flash is the generic `qdl-flash` hook (flash-hooks.md) on the same console,
+with the board's EDL serial in its stage's `edl-serial` file so qdl only
+ever talks to this board: `boot_mode EDL`, then `flash`, then
+`normal_boot`.

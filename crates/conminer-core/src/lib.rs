@@ -35,6 +35,7 @@ pub mod live;
 pub mod overrides;
 pub mod peers;
 pub mod pipeline;
+pub mod psoc;
 pub mod recovery;
 pub mod reports;
 pub mod runner;

@@ -8,6 +8,11 @@ changes behaviour without adding an entry (§14.9).
 
 ### Added
 
+- **PSoC TAC boards**: a `tac-psoc` controller profile and `conminer
+  psoc-power` drive a TAC whose lines hang off a PSoC (the EPM device on the
+  Eliza EVK, `TAC_PSOC_82`): power on/off/cycle and EDL over the vendor's
+  `pin <v> <n>` protocol, every write acknowledged, the board id checked
+  first. Power state is `unknown` (no sense line, no pin readback).
 - **Evidence attachment and a merged timeline** (§18.1) — `attach_evidence` lets
   another tool (JTAG, a power sampler, a flash log, CI) hand conminer a fact with
   a timestamp, landing on whichever boot epoch covers it; `timeline` interleaves

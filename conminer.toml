@@ -324,6 +324,23 @@ off_settle_s = 1.5                    # added to the vendor's 500ms off-time
 fastboot_hold_ms = 10000              # FASTBOOT: volume down held this long after the power-key release
 exclude_from_discovery = false
 
+[[controllers]]
+name = "tac-psoc"                     # PSoC TAC (TAC_PSOC_82.tcnf, Eliza EVK)
+# The PSoC enumerates as a Qualcomm EPM device and takes `pin <v> <n>` text
+# commands on its CDC ACM port; the board's UARTs are a stock FT4232H beside
+# it (docs/tac.md).
+match = "*Embedded_Power_Measurement*"
+controls = "*Quad_RS232-HS*"
+power = "conminer psoc-power {action} --settle {off_settle} --port {controller}"
+boot_mode = "conminer psoc-power mode {mode} --port {controller}"
+# No sense line and no pin readback: answers unknown.
+power_state = "conminer psoc-power power-state --port {controller}"
+boot_modes = ["EDL"]                  # UEFI and FASTBOOT are unmeasured
+mode_enters_immediately = true        # EDL releases its strap after the press
+off_settle_s = 1.5                    # added to the vendor's 500ms off-time
+# A command processor: ser2net holding it would split the replies the hook reads.
+exclude_from_discovery = true
+
 # Vendor .tcnf configs for TAC boards this build has no pin map for can be
 # dropped in /etc/conminer/tac.d/*.tcnf; the pins are read from the JSON and the
 # strap sequences are the ones implemented natively (the file's `script` block is

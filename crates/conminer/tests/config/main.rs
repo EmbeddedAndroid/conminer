@@ -1161,3 +1161,33 @@ fn two_boards_behind_one_hub_do_not_bind_a_guessed_controller() {
         .expect("one controller adapter is unambiguous");
     assert!(picked.contains("CTLA0001-if00"), "{picked}");
 }
+
+// ------------------------------------------------------------ PSoC TAC -------
+
+const PSOC_IF00: &str = "/dev/serial/by-id/usb-FTDI_Quad_RS232-HS-if00-port0";
+const PSOC_EPM: &str = "/dev/serial/by-id/\
+    usb-QUALCOMM_Inc._Embedded_Power_Measurement__EPM__device_50000205240E1744-if01";
+
+/// The PSoC is a command processor: ser2net must not hold it, its consoles
+/// stay served, and it offers only the mode measured on a board.
+#[test]
+fn the_psoc_controller_is_kept_out_of_discovery_and_offers_only_edl() {
+    let cfg = shipped();
+    assert!(!cfg.device_included(PSOC_EPM));
+    assert!(cfg.device_included(PSOC_IF00));
+    let c = cfg
+        .controller_for(PSOC_IF00)
+        .expect("tac-psoc claims the console");
+    assert_eq!(c.name, "tac-psoc");
+    assert_eq!(c.boot_modes, ["EDL"]);
+    assert!(
+        c.mode_enters_immediately,
+        "the EDL sequence is the entry: a reset afterwards boots the board out"
+    );
+    for t in [&c.power, &c.boot_mode, &c.power_state] {
+        assert!(
+            t.as_deref().unwrap().contains("--port {controller}"),
+            "{t:?}"
+        );
+    }
+}

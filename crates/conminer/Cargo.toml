@@ -273,5 +273,9 @@ name = "actuation"
 path = "tests/actuation/main.rs"
 
 [[test]]
+name = "psoc"
+path = "tests/psoc/main.rs"
+
+[[test]]
 name = "reports"
 path = "tests/reports/main.rs"

@@ -1640,6 +1640,38 @@ fn d_controllers() -> Vec<ControllerProfile> {
             // out by the TAC catalogue, not by excluding the device.
             exclude_from_discovery: false,
         },
+        ControllerProfile {
+            name: "tac-psoc".into(),
+            // A TAC whose lines hang off a PSoC (`TAC_PSOC_82.tcnf`, the Eliza
+            // EVK): it enumerates as a Qualcomm EPM device and takes text
+            // commands on its CDC ACM interface. The board's UARTs are a
+            // stock FT4232H beside it on the harness hub.
+            match_glob: "*Embedded_Power_Measurement*".into(),
+            controls: "*Quad_RS232-HS*".into(),
+            power: Some(
+                "conminer psoc-power {action} --settle {off_settle} --port {controller}".into(),
+            ),
+            boot_mode: Some("conminer psoc-power mode {mode} --port {controller}".into()),
+            // No sense line, and no command that reads a pin back: unknown.
+            power_state: Some("conminer psoc-power power-state --port {controller}".into()),
+            boot_overrides: None,
+            boot_mode_release: None,
+            flash: None,
+            // UEFI and FASTBOOT are in the vendor script but unmeasured.
+            boot_modes: vec!["EDL".into()],
+            // The EDL sequence powers the board up with the strap held across
+            // the power-key press and releases it: the board is in EDL when
+            // the hook returns.
+            mode_enters_immediately: true,
+            line_modes: Vec::new(),
+            fastboot_hold_ms: d_fastboot_hold_ms(),
+            power_timeout_s: None,
+            // Added to the vendor's own 500 ms off-time.
+            off_settle_s: 1.5,
+            // A command processor, not a console: one open at a time, and a
+            // capture holding it would split the replies the hook waits for.
+            exclude_from_discovery: true,
+        },
     ]
 }
 

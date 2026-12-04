@@ -10,6 +10,7 @@
 mod app;
 mod bughopper;
 mod output;
+mod psoc;
 mod query;
 mod service;
 mod tac;
@@ -120,6 +121,27 @@ enum Cmd {
         #[arg(long, default_value = "")]
         device: String,
         /// Resolve the board and print the pin sequence, driving nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Power / EDL for a PSoC TAC ("Alpaca") board.
+    ///
+    /// Invoked as a hook by the `tac-psoc` controller profile. The PSoC is a
+    /// separate CDC ACM device taking text commands, so it is named with
+    /// `--port`; its board id is checked before any pin is written.
+    PsocPower {
+        /// on | off | cycle | reset | id | power-state | mode
+        action: String,
+        /// Boot mode for `mode`: EDL | clear.
+        #[arg(default_value = "")]
+        arg: String,
+        /// Seconds added to the vendor's 500 ms off-time before power returns.
+        #[arg(long, default_value_t = 1.5)]
+        settle: f64,
+        /// The PSoC's tty (its by-id path). Mandatory: there is no default.
+        #[arg(long, default_value = "")]
+        port: String,
+        /// Print the pin sequence, driving nothing.
         #[arg(long)]
         dry_run: bool,
     },
@@ -332,6 +354,15 @@ fn main() -> Result<()> {
                 device,
                 *dry_run,
             );
+        }
+        Cmd::PsocPower {
+            action,
+            arg,
+            settle,
+            port,
+            dry_run,
+        } => {
+            return psoc::run(action, arg, *settle, port, *dry_run);
         }
         Cmd::Healthcheck { service } => {
             return service::healthcheck(&cli.config, &cli.data, service)
