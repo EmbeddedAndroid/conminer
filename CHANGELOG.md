@@ -13,6 +13,10 @@ changes behaviour without adding an entry (§14.9).
   Eliza EVK, `TAC_PSOC_82`): power on/off/cycle and EDL over the vendor's
   `pin <v> <n>` protocol, every write acknowledged, the board id checked
   first. Power state is `unknown` (no sense line, no pin readback).
+- **Explicit controller binding**: `controller = "<by-id>"` in a console's
+  `[devices]` section binds it to that controller and its profile where USB
+  topology cannot (a harness hub on a root port). A bound console never falls
+  back to another controller.
 - **Evidence attachment and a merged timeline** (§18.1) — `attach_evidence` lets
   another tool (JTAG, a power sampler, a flash log, CI) hand conminer a fact with
   a timestamp, landing on whichever boot epoch covers it; `timeline` interleaves

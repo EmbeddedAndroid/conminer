@@ -152,6 +152,21 @@ The PSoC is kept out of discovery: ser2net holding it would split the
 replies the hook waits for, so nothing can send it raw commands through a
 console any more.
 
+### Binding the console
+
+A harness whose hub sits directly on a root port (`usb-0:2.1` for the
+consoles, `usb-0:2.2` for the PSoC) puts the two in different topology
+groups, and conminer refuses to bind a controller across groups. Name the
+controller on the console instead:
+
+    [devices."/dev/serial/by-id/usb-FTDI_Quad_RS232-HS-if00-port0"]
+    controller = "/dev/serial/by-id/usb-QUALCOMM_Inc._Embedded_Power_Measurement__EPM__device_<serial>-if01"
+
+A bound console uses the profile whose `match` glob takes that controller,
+and only that controller: if it is not on the bus the console has no power
+hook. Its sibling consoles stay unbound and get no buttons; actuate the
+board through the bound one.
+
 ### Flashing
 
 Flash is the generic `qdl-flash` hook (flash-hooks.md) on the same console,

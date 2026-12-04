@@ -122,6 +122,9 @@ its port) is a debug adapter and is never learned, resolved or kept as a
 gadget; discovery removes such entries from tags on every pass. Two boards'
 harnesses on one hub cannot be told apart by topology: the controller binding
 refuses rather than guess, so give each its own hub or its own power hook.
+A harness hub on a root port splits one board into two groups (`2.1` for the
+consoles, `2.2` for the controller); bind such a console with `controller =
+"<controller by-id path>"` in its `[devices]` section ([tac.md](tac.md)).
 
 ## Storage
 

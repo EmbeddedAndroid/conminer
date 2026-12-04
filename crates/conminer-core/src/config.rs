@@ -33,6 +33,14 @@ pub struct DeviceOverride {
     pub state: Option<StateOverride>,
     #[serde(default)]
     pub hooks: DeviceHooks,
+    /// The controller that drives this console, by its by-id path.
+    ///
+    /// Binds the console to that controller and its profile instead of USB
+    /// topology. Needed where topology cannot decide: a harness whose own
+    /// hub sits on a root port puts its consoles and its controller in
+    /// separate groups (`topology_group`). The controller must be present and
+    /// match a profile's `match` glob, or the console has no controller.
+    pub controller: Option<String>,
     /// Extra prompt patterns, and credential-gate patterns, for this device (§8.5).
     #[serde(default)]
     pub prompts: Vec<String>,
@@ -2644,10 +2652,39 @@ impl Config {
     /// Specificity is measured by the length of the glob's literal (non-`*`)
     /// text, so `*Bughopper*` beats `*`, and an exact name beats both.
     pub fn controller_for(&self, canonical: &str) -> Option<&ControllerProfile> {
+        if let Some(bound) = self.bound_controller(canonical) {
+            return self.controller_profile_of(bound);
+        }
         self.controllers
             .iter()
             .filter(|c| glob_match(&c.controls, canonical))
             .max_by_key(|c| c.controls.chars().filter(|ch| *ch != '*').count())
+    }
+
+    /// The controller a console's `controller` key names, if it has one.
+    fn bound_controller(&self, canonical: &str) -> Option<&str> {
+        self.devices.get(canonical)?.controller.as_deref()
+    }
+
+    /// For a bound console: the bound controller if it is among `present`,
+    /// else `Some(None)`; never another controller. `None` when unbound.
+    /// Matched on the by-id name with or without its directory.
+    fn bound_controller_present<'a>(
+        &self,
+        canonical: &str,
+        mut present: impl Iterator<Item = &'a str>,
+    ) -> Option<Option<String>> {
+        let bound = self.bound_controller(canonical)?;
+        let base = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
+        let found = present.find(|n| base(n) == base(bound)).map(str::to_string);
+        if found.is_none() {
+            tracing::warn!(
+                console = %canonical,
+                controller = %bound,
+                "the controller this console is bound to is not present; not falling back"
+            );
+        }
+        Some(found)
     }
 
     /// Is this by-id name a board controller (of any profile)?
@@ -2672,8 +2709,11 @@ impl Config {
         present: impl IntoIterator<Item = &'a str>,
     ) -> Option<String> {
         let c = self.controller_for(canonical)?;
+        let mut present = present.into_iter();
+        if let Some(bound) = self.bound_controller_present(canonical, &mut present) {
+            return bound;
+        }
         present
-            .into_iter()
             .find(|name| glob_match(&c.match_glob, name))
             .map(|s| s.to_string())
     }
@@ -2696,6 +2736,11 @@ impl Config {
         present: impl IntoIterator<Item = (&'a str, Option<&'a str>)> + Clone,
     ) -> Option<String> {
         let c = self.controller_for(canonical)?;
+        if let Some(bound) = self
+            .bound_controller_present(canonical, present.clone().into_iter().map(|(name, _)| name))
+        {
+            return bound;
+        }
         let mine = topology_group(by_path);
 
         if mine.is_some() {

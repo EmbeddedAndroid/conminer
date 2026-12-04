@@ -1191,3 +1191,60 @@ fn the_psoc_controller_is_kept_out_of_discovery_and_offers_only_edl() {
         );
     }
 }
+
+/// `controller` binds a console to a named controller where topology cannot:
+/// the spike-001 harness hub sits on a root port, so the consoles (2.1) and
+/// the PSoC (2.2) land in different groups.
+#[test]
+fn a_controller_key_binds_where_topology_cannot() {
+    let console_path = Some("pci-0000:00:14.0-usb-0:2.1:1.0-port0");
+    let present = [(PSOC_EPM, Some("pci-0000:00:14.0-usb-0:2.2:1.1"))];
+
+    let mut cfg = shipped();
+    assert_eq!(
+        cfg.controller_port_for(PSOC_IF00, console_path, present.iter().copied()),
+        None,
+        "precondition: topology refuses this harness"
+    );
+
+    // Bound by basename, matched against the full by-id path.
+    let base = PSOC_EPM.rsplit('/').next().unwrap();
+    cfg.devices.entry(PSOC_IF00.into()).or_default().controller = Some(base.into());
+    assert_eq!(
+        cfg.controller_port_for(PSOC_IF00, console_path, present.iter().copied())
+            .as_deref(),
+        Some(PSOC_EPM)
+    );
+    assert_eq!(
+        cfg.power_hook_for_at(PSOC_IF00, PSOC_IF00, console_path, present.iter().copied())
+            .map(|h| h.source),
+        Some("tac-psoc".to_string())
+    );
+
+    // Absent: no controller, and no other one picked instead.
+    let elsewhere = [(
+        "/dev/serial/by-id/usb-QUALCOMM_Inc._Embedded_Power_Measurement__EPM__device_X-if01",
+        Some("pci-0000:00:14.0-usb-0:2.1.2:1.1"),
+    )];
+    assert_eq!(
+        cfg.controller_port_for(PSOC_IF00, console_path, elsewhere.iter().copied()),
+        None
+    );
+
+    // A binding to something no profile matches binds nothing.
+    cfg.devices.get_mut(PSOC_IF00).unwrap().controller =
+        Some("/dev/serial/by-id/usb-Some_Console-if00-port0".into());
+    assert!(cfg.controller_for(PSOC_IF00).is_none());
+}
+
+/// The bound controller decides the profile, not the console's own name.
+#[test]
+fn a_bound_controller_decides_the_profile() {
+    let mut cfg = shipped();
+    let bantam = "/dev/serial/by-id/usb-Microchip_Technology_Inc._Bantam_X-if00";
+    cfg.devices.entry(PSOC_IF00.into()).or_default().controller = Some(bantam.into());
+    assert_eq!(
+        cfg.controller_for(PSOC_IF00).map(|c| c.name.as_str()),
+        Some("bantam")
+    );
+}

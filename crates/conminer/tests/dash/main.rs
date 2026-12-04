@@ -588,6 +588,49 @@ fn a_device_with_no_interface_suffix_has_no_adapter() {
 }
 
 #[test]
+fn a_console_bound_to_its_psoc_gets_the_psoc_panel() {
+    // The spike-001 Eliza EVK: consoles at 2.1, the PSoC at 2.2, so topology
+    // cannot bind them and the console names its controller instead.
+    let epm = "/dev/serial/by-id/\
+        usb-QUALCOMM_Inc._Embedded_Power_Measurement__EPM__device_50000205240E1744-if01";
+    let if00 = "/dev/serial/by-id/usb-FTDI_Quad_RS232-HS-if00-port0";
+    let if01 = "/dev/serial/by-id/usb-FTDI_Quad_RS232-HS-if01-port0";
+    let mut c = cfg();
+    c.devices.entry(if00.into()).or_default().controller = Some(epm.into());
+    let rig = Rig::start(c);
+    rig.add_device_at(epm, Some("pci-0000:00:14.0-usb-0:2.2:1.1"), None);
+    rig.add_device_at(
+        if00,
+        Some("pci-0000:00:14.0-usb-0:2.1:1.0-port0"),
+        Some(5001),
+    );
+    rig.add_device_at(
+        if01,
+        Some("pci-0000:00:14.0-usb-0:2.1:1.1-port0"),
+        Some(5002),
+    );
+
+    let v = rig.until("three", |v| v["devices"].as_array().unwrap().len() == 3);
+    let row = |c: &str| {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["canonical"] == c)
+            .cloned()
+            .unwrap()
+    };
+    let bound = row(if00);
+    assert_eq!(bound["controller"], "tac-psoc", "{bound}");
+    assert_eq!(bound["controller_port"], epm, "{bound}");
+    assert_eq!(bound["has_power_hook"], true, "{bound}");
+    assert_eq!(bound["boot_modes"], serde_json::json!(["EDL"]), "{bound}");
+    let unbound = row(if01);
+    assert_eq!(unbound["has_power_hook"], false, "{unbound}");
+    assert_eq!(row(epm)["is_controller"], true);
+}
+
+#[test]
 fn a_controller_is_flagged_so_the_page_shows_a_panel_not_a_dead_row() {
     // A board controller is excluded from capture, so without this it would
     // render as an "ignored" console — a dead row where the power buttons

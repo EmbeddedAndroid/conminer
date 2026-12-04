@@ -328,7 +328,9 @@ exclude_from_discovery = false
 name = "tac-psoc"                     # PSoC TAC (TAC_PSOC_82.tcnf, Eliza EVK)
 # The PSoC enumerates as a Qualcomm EPM device and takes `pin <v> <n>` text
 # commands on its CDC ACM port; the board's UARTs are a stock FT4232H beside
-# it (docs/tac.md).
+# it. Where the harness hub sits on a root port, topology puts the two in
+# separate groups: bind each console with `controller = "<EPM by-id>"` in its
+# [devices] section (docs/tac.md).
 match = "*Embedded_Power_Measurement*"
 controls = "*Quad_RS232-HS*"
 power = "conminer psoc-power {action} --settle {off_settle} --port {controller}"

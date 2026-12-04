@@ -1,7 +1,8 @@
 //! Suite `psoc`: a PSoC TAC board (the Eliza EVK) driven through conminer.
 //!
 //! The harness is an FT4232H with four consoles and the PSoC (a Qualcomm EPM
-//! device) on one hub. Everything here runs on fakes: the hook binary is
+//! device) on one hub, behind a bench hub (bound by topology) or on a root
+//! port (bound by a `controller` key). Everything runs on fakes: the hook binary is
 //! exercised against paths that do not exist, and the wire protocol against
 //! a pty in `conminer_core::psoc`'s unit tests.
 
@@ -172,6 +173,72 @@ fn a_psoc_on_the_consoles_hub_drives_them_with_no_config() {
     rig.harness(BENCH);
     assert_drives_the_psoc(&rig, IF00);
     assert_drives_the_psoc(&rig, IF01);
+}
+
+/// The spike-001 harness: its hub sits on root port 2, so the consoles (2.1)
+/// and the PSoC (2.2) land in different topology groups.
+const ROOT_PORT_HUB: [&str; 3] = [
+    "pci-0000:00:14.0-usb-0:2.1:1.0-port0",
+    "pci-0000:00:14.0-usb-0:2.1:1.1-port0",
+    "pci-0000:00:14.0-usb-0:2.2:1.1",
+];
+
+/// if00 names its PSoC, as the spike-001 site config does.
+fn bound() -> Config {
+    let mut c = Config::default();
+    c.devices.entry(IF00.into()).or_default().controller = Some(EPM.into());
+    c
+}
+
+#[test]
+fn a_console_bound_to_its_psoc_drives_it_across_topology_groups() {
+    let rig = Rig::with_config(bound());
+    rig.harness(ROOT_PORT_HUB);
+    assert_drives_the_psoc(&rig, IF00);
+}
+
+/// What the binding is for: unbound, topology refuses to bind across groups.
+#[test]
+fn an_unbound_sibling_console_gets_no_controller() {
+    let rig = Rig::with_config(bound());
+    rig.harness(ROOT_PORT_HUB);
+    let c = rig.controls(IF01);
+    assert_eq!(c["has_power_hook"], false, "{c}");
+    let e = rig.err(
+        "power",
+        json!({"device": IF01, "action": "on", "dry_run": true}),
+    );
+    assert_eq!(e["code"], "HOOK_NOT_CONFIGURED", "{e}");
+}
+
+/// A bound controller that left the bus is not swapped for another PSoC,
+/// even one that topology would bind.
+#[test]
+fn a_gone_bound_psoc_is_not_replaced_by_another() {
+    let rig = Rig::with_config(bound());
+    let epm = rig.harness(ROOT_PORT_HUB);
+    {
+        let mut reg = rig.registry();
+        reg.set_state(epm, "gone").unwrap();
+        let other = reg
+            .upsert_device(
+                "/dev/serial/by-id/\
+                 usb-QUALCOMM_Inc._Embedded_Power_Measurement__EPM__device_FFFF0000-if01",
+                Some("pci-0000:00:14.0-usb-0:2.1:1.4"),
+                IdentityKind::ById,
+                None,
+                1_000,
+            )
+            .unwrap();
+        reg.set_ignored(other.id, true).unwrap();
+    }
+    let c = rig.controls(IF00);
+    assert_eq!(c["has_power_hook"], false, "{c}");
+    let e = rig.err(
+        "boot_mode",
+        json!({"device": IF00, "mode": "EDL", "dry_run": true}),
+    );
+    assert_eq!(e["code"], "HOOK_NOT_CONFIGURED", "{e}");
 }
 
 /// The real hook, through the real tool: a PSoC port that is not there
