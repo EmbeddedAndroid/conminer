@@ -1,0 +1,22 @@
+# spike-001 Nord IQ10 RRD (SA8797P, Bantam IQ10RRDXXBANTAMTDC00003541U, EDL
+# serial D84BD295), UFS, 4 KiB sectors. Layout read back 2026-11-13
+# (NORDREAD-spike-rrd-gpt): efi and rootfs on LUN 0, A slots on LUN 4, B slots
+# on LUN 5. Backup of every region written here: NORDREAD-spike-rrd-backup-
+# 20261113 (restore with a NORDRESTORE parts directory). qdl runs
+# --skip-reset: the caller normal_boots the board afterwards.
+stage /exports/nord-flash
+storage ufs
+runtime runtime qdl-v2.8-46-g657f12f
+firehose firehose firehose-6c8cfa6d71fc
+programmer qsahara_device_programmer.xml
+reset no
+debug yes
+
+ref kind NORDFP-[0-9]{6}-[0-9]{6}|NSPESP-[0-9]{6}-[0-9]{6}|NSPROOT-[0-9]{6}-[0-9]{6}
+ref parts NORDRESTORE-[A-Za-z0-9._-]+
+ref read NORDREAD-[A-Za-z0-9._-]+
+
+kind boot-chain tz.mbn 4/tz_a 5/tz_b
+kind boot-chain fip.elf 4/uefi_a 5/uefi_b
+kind efi efi.bin 0/efi
+kind rootfs rootfs.img 0/rootfs

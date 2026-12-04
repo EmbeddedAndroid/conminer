@@ -1,0 +1,10 @@
+# spike-001 Eliza CQS EVK (SHIKRA PSoC TAC, EDL serial 2867213C), eMMC.
+# Full flat sets (rawprogram/patch XML) with their own Sahara programmer;
+# qdl runs --skip-reset: the caller normal_boots the board afterwards.
+stage /exports/eliza-evk
+storage emmc
+runtime runtime qdl-v2.8-46-g657f12f
+programmer xbl_s_devprg_ns.melf
+reset no
+
+ref xml ELIZA-EVK-[A-Za-z0-9._-]+ own-programmer
