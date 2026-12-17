@@ -281,5 +281,9 @@ name = "pin-readback"
 path = "tests/pin_readback/main.rs"
 
 [[test]]
+name = "modem"
+path = "tests/modem/main.rs"
+
+[[test]]
 name = "reports"
 path = "tests/reports/main.rs"

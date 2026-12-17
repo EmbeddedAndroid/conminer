@@ -215,8 +215,8 @@ impl ErrorCode {
             }
             PinReadbackMismatch => {
                 "the board was actuated but its controller lines changed after the hook let go \
-                 of them; do not trust the hook's reported levels, and find what writes the \
-                 controller (detail.pin_readback.mismatched names the lines)"
+                 of them; run diagnose (modem_manager says whether ModemManager can probe the \
+                 controller) and do not trust the hook's reported levels"
             }
             SendDisabled => {
                 "set CONMINER_RUNNER_ALLOW_RAW_SEND=true in the node's .env (or \

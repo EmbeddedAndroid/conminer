@@ -617,6 +617,10 @@ pub fn discoveryd(config: &Option<PathBuf>, data: &Option<PathBuf>) -> Result<()
             tracing::error!(error = %e, "initial ser2net config write failed");
         }
 
+        let modem_dir = app.config.discovery.modem_rules_dir.clone();
+        let mut modem = ModemRulesSync::default();
+        modem.tick(&modem_dir);
+
         let mut rebind_tick: u64 = 0;
         loop {
             if *rx.borrow() {
@@ -632,6 +636,9 @@ pub fn discoveryd(config: &Option<PathBuf>, data: &Option<PathBuf>) -> Result<()
             // interfaces with NO driver, so a genuinely unplugged device stays
             // gone rather than being conjured back.
             rebind_tick = rebind_tick.wrapping_add(1);
+            if rebind_tick % 10 == 0 {
+                modem.tick(&modem_dir);
+            }
             if rebind_tick % 10 == 0 && conminer_core::ftdi::rebind_ftdi_sio() > 0 {
                 // Give udev a moment to recreate the by-id symlink before the
                 // scan below decides what exists.
@@ -675,6 +682,47 @@ pub fn discoveryd(config: &Option<PathBuf>, data: &Option<PathBuf>) -> Result<()
         }
         Ok::<_, anyhow::Error>(())
     })
+}
+
+/// The ModemManager ignore rule for every TAC type in the catalogue
+/// (`conminer_core::modem`).
+pub fn modem_rules() -> String {
+    conminer_core::modem::rules(conminer_core::tac::catalogue())
+}
+
+/// Keeps the rule file current, logging a change or a new failure once.
+#[derive(Default)]
+struct ModemRulesSync {
+    last_error: Option<String>,
+}
+
+impl ModemRulesSync {
+    fn tick(&mut self, dir: &str) {
+        if dir.is_empty() {
+            return;
+        }
+        let path = std::path::Path::new(dir);
+        match conminer_core::modem::sync_rules(path, &modem_rules()) {
+            Ok(changed) => {
+                if changed {
+                    tracing::info!(dir, "wrote the ModemManager ignore rule");
+                }
+                self.last_error = None;
+            }
+            Err(e) => {
+                let e = e.to_string();
+                if self.last_error.as_deref() != Some(e.as_str()) {
+                    tracing::warn!(
+                        dir,
+                        error = %e,
+                        "cannot write the ModemManager ignore rule; ModemManager may probe \
+                         TAC GPIO channels and drive their pins (diagnose.modem_manager)"
+                    );
+                    self.last_error = Some(e);
+                }
+            }
+        }
+    }
 }
 
 /// When a pending ser2net config rewrite may land.

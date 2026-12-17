@@ -145,6 +145,14 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Print the udev rule that keeps ModemManager off the TAC FTDIs driven as
+    /// GPIO, or write it into a rules directory (discoveryd does this itself).
+    ModemRules {
+        /// Write `77-conminer-modem-ignore.rules` into this directory instead
+        /// of printing it.
+        #[arg(long)]
+        write: Option<PathBuf>,
+    },
     /// Compose healthcheck probe.
     Healthcheck {
         #[arg(long)]
@@ -363,6 +371,21 @@ fn main() -> Result<()> {
             dry_run,
         } => {
             return psoc::run(action, arg, *settle, port, *dry_run);
+        }
+        Cmd::ModemRules { write } => {
+            let rules = service::modem_rules();
+            match write {
+                Some(dir) => {
+                    let changed = conminer_core::modem::sync_rules(dir, &rules)?;
+                    println!(
+                        "{} {}",
+                        if changed { "wrote" } else { "unchanged" },
+                        dir.join(conminer_core::modem::RULES_FILE).display()
+                    );
+                }
+                None => print!("{rules}"),
+            }
+            return Ok(());
         }
         Cmd::Healthcheck { service } => {
             return service::healthcheck(&cli.config, &cli.data, service)

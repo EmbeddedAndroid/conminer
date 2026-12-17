@@ -4218,6 +4218,17 @@ pub fn registry() -> &'static [Tool] {
                     )
                 };
 
+                let modem = modem_manager_check(&d);
+                let verdict = if modem["state"] == "exposed" {
+                    format!(
+                        "{}. ALSO: {}",
+                        verdict.trim_end_matches('.'),
+                        modem["why"].as_str().unwrap_or_default()
+                    )
+                } else {
+                    verdict
+                };
+
                 fresh(ctx, &d, json!({
                     "verdict": verdict,
                     // Measured, not guessed. `null` means this controller cannot
@@ -4261,6 +4272,7 @@ pub fn registry() -> &'static [Tool] {
                     // Controller-read INTENT for the next boot. Deliberately not
                     // folded into `edl`: either can be true without the other.
                     "boot_overrides": overrides_json(ctx, held),
+                    "modem_manager": modem,
                 }))
             },
         },
@@ -8615,6 +8627,68 @@ fn read_boot_overrides(
     Some((reading, "controller_read"))
 }
 
+/// Can ModemManager probe this board's TAC GPIO channels? Read from the live
+/// udev records of their ttys (`conminer_core::modem`).
+///
+/// `CONMINER_SYS_ROOT` and `CONMINER_UDEV_ROOT` stand in for `/sys` and
+/// `/run/udev` in tests.
+fn modem_manager_check(d: &DeviceRow) -> Value {
+    use conminer_core::modem;
+    let not_applicable = || {
+        json!({
+            "state": "not_applicable",
+            "why": "this board's console is not on a TAC FTDI that conminer drives as GPIO \
+                    on this host",
+        })
+    };
+    if d.canonical.starts_with("peer:") {
+        return not_applicable();
+    }
+    let catalogue = conminer_core::tac::catalogue();
+    let devices = conminer_core::usb::list_identified();
+    let found = devices.iter().find_map(|x| {
+        if x.vendor_id != modem::VENDOR_FTDI {
+            return None;
+        }
+        let serial = x.serial.as_deref().filter(|s| !s.is_empty())?;
+        if !d.canonical.contains(serial) {
+            return None;
+        }
+        let profile = catalogue
+            .iter()
+            .find(|p| Some(p.usb_descriptor.as_str()) == x.product.as_deref())?;
+        Some((x, profile))
+    });
+    let Some((tac, profile)) = found else {
+        return not_applicable();
+    };
+    let interfaces: Vec<u8> = profile
+        .gpio_buses
+        .iter()
+        .map(|b| (*b as u8).saturating_sub(b'A'))
+        .collect();
+    let root = |var: &str, default: &str| {
+        std::path::PathBuf::from(std::env::var(var).unwrap_or_else(|_| default.into()))
+    };
+    let rows = match &tac.port_path {
+        Some(port) => modem::exposure(
+            &root("CONMINER_SYS_ROOT", "/sys"),
+            &root("CONMINER_UDEV_ROOT", "/run/udev"),
+            port,
+            &interfaces,
+        ),
+        None => Vec::new(),
+    };
+    let mut out = modem::report(&rows);
+    out["controller"] = json!({
+        "product": tac.product,
+        "serial": tac.serial,
+        "usb_id": format!("{:04x}:{:04x}", tac.vendor_id, tac.product_id),
+        "port_path": tac.port_path,
+    });
+    out
+}
+
 /// How long this board's controller needs after an action hook exits before
 /// its lines are read back (`readback_settle_ms`).
 fn readback_settle(ctx: &Context, d: &DeviceRow) -> std::time::Duration {
@@ -8704,7 +8778,7 @@ fn pin_readback(
         format!(
             "the controller reads {} differently from what the action left: something wrote \
              its lines after the hook released them. On an FTDI GPIO controller that is \
-             typically ModemManager probing the re-bound tty. \
+             typically ModemManager probing the re-bound tty (see diagnose.modem_manager). \
              The board is NOT in the state the hook reported",
             mismatched
                 .iter()

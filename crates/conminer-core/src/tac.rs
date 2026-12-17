@@ -30,8 +30,9 @@
 //!    when the hook exits. The levels survive the rebind, but anything that
 //!    then opens the tty and writes to it writes the pins: ModemManager's
 //!    `AT\r` probe left 0x0D on both buses of an MTP and held its power key.
-//!    So every action reports the levels it left (`commanded NAME=0|1`) and
-//!    conminer reads them back after the rebind instead of assuming they held.
+//!    [`crate::modem`] keeps ModemManager off these devices, and every action
+//!    reports the levels it left (`commanded NAME=0|1`) so conminer can read
+//!    them back after the rebind instead of assuming they held.
 
 use crate::error::{ErrorCode, Result, ToolError};
 use serde_json::Value;

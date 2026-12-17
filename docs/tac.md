@@ -124,6 +124,33 @@ So conminer does not trust the hook's account of the levels:
   boot the action started.
 - `mode clear` on the MTP also releases `pshold`.
 
+## ModemManager
+
+conminer keeps ModemManager off every TAC type in its catalogue with one
+udev rule per product, matched by the FT4232H's VID:PID and the product
+string, never by serial:
+
+    ACTION!="remove", SUBSYSTEMS=="usb", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6011", ATTRS{product}=="ALPACA-LITE MTP DEBUG BOARD", ENV{ID_MM_DEVICE_IGNORE}="1"
+
+discoveryd writes the file as `77-conminer-modem-ignore.rules` into
+`discovery.modem_rules_dir` (default `/run/udev/rules.d`, bind-mounted
+writable by the compose file) at every start, and adds a line for every
+`.tcnf` dropped into `tac.d`. udevd picks the change up at its next event,
+and the TAC's GPIO ttys are re-created by the next action, so the rule is in
+force from then on. A host running conminer outside compose installs it by
+hand:
+
+    conminer modem-rules > /etc/udev/rules.d/77-conminer-modem-ignore.rules
+    udevadm control --reload
+
+The same file ships in the tree as `udev/77-conminer-modem-ignore.rules`.
+
+`diagnose.modem_manager` reads the live udev record of each GPIO tty:
+`exposed` (a ModemManager candidate without the ignore flag; the verdict
+says so), `guarded`, `unknown` (no record could be read) or
+`not_applicable` (not a TAC on this host). mcpd needs `/run/udev` mounted
+read-only for this.
+
 ## Physical switches
 
 On the MTP the Alpaca-lite only drives the board when the `ALPACA DISABLE`

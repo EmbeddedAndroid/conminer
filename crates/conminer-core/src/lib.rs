@@ -32,6 +32,7 @@ pub mod hooks;
 pub mod ingest;
 pub mod linesplit;
 pub mod live;
+pub mod modem;
 pub mod overrides;
 pub mod peers;
 pub mod pipeline;

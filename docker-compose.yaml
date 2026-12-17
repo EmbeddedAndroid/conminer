@@ -60,6 +60,9 @@ services:
       - ./selftest.toml:/etc/conminer/selftest.toml:ro
       - /dev:/dev
       - /run/udev:/run/udev:ro
+      # Writable: discoveryd keeps the ModemManager ignore rule for TAC GPIO
+      # controllers here (discovery.modem_rules_dir, docs/tac.md). udevd reads it.
+      - /run/udev/rules.d:/run/udev/rules.d
     device_cgroup_rules:
       # ttyUSB* (188), ttyACM* (166), ttyS* (4) — scoped by discovery.include globs
       - 'c 188:* rmw'
@@ -254,6 +257,8 @@ services:
       # to export_session/ingest_file resolves into this directory.
       - ./exports:/exports
       - /dev:/dev
+      # diagnose reads the udev records of a TAC's GPIO ttys (modem_manager).
+      - /run/udev:/run/udev:ro
     device_cgroup_rules:
       - 'c 166:* rmw'   # ttyACM* — the Bantam controller
       # usbfs (189). A Bughopper-class controller drives power/reset/EDL by FTDI

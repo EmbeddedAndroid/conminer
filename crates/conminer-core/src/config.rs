@@ -119,10 +119,18 @@ pub struct DiscoveryConfig {
     /// once it is back (measured, 4.6.4), so the accepter can simply wait.
     #[serde(default = "default_removal_grace_ms")]
     pub removal_grace_ms: u64,
+    /// Directory discoveryd writes its ModemManager ignore rule into
+    /// (`crate::modem`). Empty disables it.
+    #[serde(default = "default_modem_rules_dir")]
+    pub modem_rules_dir: String,
 }
 
 fn default_removal_grace_ms() -> u64 {
     45_000
+}
+
+fn default_modem_rules_dir() -> String {
+    crate::modem::DEFAULT_RULES_DIR.to_string()
 }
 
 impl Default for DiscoveryConfig {
@@ -133,6 +141,7 @@ impl Default for DiscoveryConfig {
             hotplug_debounce_ms: 500,
             poll_fallback_hz: 1,
             removal_grace_ms: default_removal_grace_ms(),
+            modem_rules_dir: default_modem_rules_dir(),
         }
     }
 }
