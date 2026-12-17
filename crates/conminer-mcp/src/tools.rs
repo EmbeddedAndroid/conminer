@@ -4472,6 +4472,7 @@ pub fn registry() -> &'static [Tool] {
                     in_flight,
                     std::time::Instant::now(),
                 )?;
+                let payload = fail_on_readback(payload)?;
                 fresh(ctx, &d, payload)
             },
         },
@@ -4677,8 +4678,9 @@ pub fn registry() -> &'static [Tool] {
                 let usb_before =
                     (!releasing && !line_mode).then(conminer_core::usb::list_identified);
                 let result = block_on(hooks::run(&hook.template, &args, timeout))?;
+                let readback = pin_readback(ctx, &d, &result.stdout);
                 if line_mode {
-                    return Ok(json!({
+                    let out = json!({
                         "mode": mode,
                         "line_mode": true,
                         "hook": result,
@@ -4686,7 +4688,8 @@ pub fn registry() -> &'static [Tool] {
                         "note": "a line on the running board was switched; no boot epoch was \
                                  opened. The opposite mode switches it back, and any power-on or \
                                  boot mode restores the board's normal levels.",
-                    }));
+                    });
+                    return finish_readback(out, readback);
                 }
                 if let Some(before) = usb_before {
                     spawn_usb_learner(ctx, &scope.consoles, &scope.watched, before);
@@ -4786,7 +4789,15 @@ pub fn registry() -> &'static [Tool] {
                 // an EDL line decides the boot in ROM, before UEFI or fastboot
                 // ever run: picking BOOT_UEFI on a board still holding MD_EDL
                 // boots it into EDL and reads as the mode "not working".
-                if let Some(reading) = read_boot_overrides(ctx, &d, 0) {
+                // A readback above already took a fresh reading after the
+                // controller's settle time; take another only when it did not.
+                let reading = if readback.is_some() {
+                    read_boot_overrides(ctx, &d, i64::MAX)
+                } else {
+                    std::thread::sleep(readback_settle(ctx, &d));
+                    read_boot_overrides(ctx, &d, 0)
+                };
+                if let Some(reading) = reading {
                     let held: Vec<String> =
                         reading.0.overrides.asserted().iter().map(|n| n.to_string()).collect();
                     let still_held = reading.0.overrides.mode_level(mode)
@@ -4848,6 +4859,7 @@ pub fn registry() -> &'static [Tool] {
                         conminer_core::live::CaptureState::AwayInEdl,
                     );
                 }
+                let payload = finish_readback(payload, readback)?;
                 fresh(ctx, &d, payload)
             },
         },
@@ -5081,6 +5093,10 @@ pub fn registry() -> &'static [Tool] {
                 in_flight.phase("verify_overrides");
                 let verified = match &read_hook {
                     Some(_) => {
+                        // After the release hook's own settle: a GPIO
+                        // controller's channels are rebound as it exits, and a
+                        // write that lands then is what this read must catch.
+                        std::thread::sleep(readback_settle(ctx, &d));
                         let reading = read_boot_overrides(ctx, &d, 0);
                         let ok = reading
                             .as_ref()
@@ -5121,6 +5137,7 @@ pub fn registry() -> &'static [Tool] {
                         "sequence": ["clear_overrides", "verify_overrides", "power_cycle"],
                     }));
                 }
+                let payload = fail_on_readback(payload)?;
                 fresh(ctx, &d, payload)
             },
         },
@@ -8306,6 +8323,8 @@ fn run_power(
     let marks = stream_marks(ctx, scope);
     let usb_before = (action.as_str() != "off").then(conminer_core::usb::list_identified);
     let result = block_on(hooks::run(&hook.template, &args, timeout))?;
+    in_flight.phase("readback");
+    let readback = pin_readback(ctx, d, &result.stdout);
 
     // ---- verify the ACTION, not the exit code ----------------
     //
@@ -8358,6 +8377,7 @@ fn run_power(
         "device": d.display_name(),
         "boot_id": opened.first().and_then(|o| o.get("boot_id").cloned()),
         "started_ms": started_ms,
+        "pin_readback": readback.as_ref().map(|(rb, _)| rb["state"].clone()),
     });
     match escalation {
         Some(cont) => {
@@ -8444,6 +8464,7 @@ fn run_power(
             o.insert("note".into(), json!(n));
         }
     }
+    attach_readback(&mut payload, readback);
     Ok(payload)
 }
 
@@ -8592,6 +8613,151 @@ fn read_boot_overrides(
     };
     ctx.store_overrides(&key, reading.clone());
     Some((reading, "controller_read"))
+}
+
+/// How long this board's controller needs after an action hook exits before
+/// its lines are read back (`readback_settle_ms`).
+fn readback_settle(ctx: &Context, d: &DeviceRow) -> std::time::Duration {
+    std::time::Duration::from_millis(
+        ctx.config()
+            .controller_for(&d.canonical)
+            .map(|c| c.readback_settle_ms)
+            .unwrap_or(0),
+    )
+}
+
+/// The levels an action hook says it left, from its `commanded NAME=0|1`
+/// lines. Empty when the hook does not declare them.
+fn commanded_levels(stdout: &str) -> conminer_core::overrides::BootOverrides {
+    let declared: String = stdout
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("commanded "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    conminer_core::overrides::BootOverrides::parse(&declared)
+}
+
+/// Read the controller's lines back after an action and compare them with
+/// what the hook commanded.
+///
+/// The hook's own report is what it WROTE. On an FTDI GPIO controller the
+/// channels are handed back to `ftdi_sio` as the hook exits, and whatever opens
+/// the new tty writes the pins: a board whose hook reported every key released
+/// sat in a PMIC reset loop with its power key held. So the answer comes from a
+/// fresh read taken after `readback_settle_ms`, never from the hook.
+///
+/// `None` when the hook declares no levels (nothing to compare). The fresh
+/// reading also replaces the cached one, so `boot_overrides` and the
+/// dashboards show it.
+fn pin_readback(
+    ctx: &Context,
+    d: &DeviceRow,
+    hook_stdout: &str,
+) -> Option<(Value, Option<String>)> {
+    use conminer_core::overrides::Level;
+    let commanded = commanded_levels(hook_stdout);
+    if commanded.signals.is_empty() {
+        return None;
+    }
+    let settle = readback_settle(ctx, d);
+    std::thread::sleep(settle);
+    let commanded_json = commanded.levels_json();
+    let Some((reading, _)) = read_boot_overrides(ctx, d, 0) else {
+        return Some((
+            json!({
+                "state": "unverified",
+                "commanded": commanded_json,
+                "why": "this controller has no `boot_overrides` read hook, so what the hook \
+                        commanded cannot be read back",
+            }),
+            None,
+        ));
+    };
+    let mut mismatched = Vec::new();
+    let mut unread = Vec::new();
+    for (name, want) in &commanded.signals {
+        let got = reading
+            .overrides
+            .signals
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, l)| *l)
+            .unwrap_or(Level::Unknown);
+        match (got, want) {
+            (Level::Unknown, _) | (_, Level::Unknown) => unread.push(name.clone()),
+            (g, w) if g != *w => mismatched.push(json!({
+                "line": name,
+                "commanded": w.to_json(),
+                "read": g.to_json(),
+            })),
+            _ => {}
+        }
+    }
+    let state = if !mismatched.is_empty() {
+        "mismatch"
+    } else if !unread.is_empty() || reading.error.is_some() {
+        "unknown"
+    } else {
+        "match"
+    };
+    let warning = (state == "mismatch").then(|| {
+        format!(
+            "the controller reads {} differently from what the action left: something wrote \
+             its lines after the hook released them. On an FTDI GPIO controller that is \
+             typically ModemManager probing the re-bound tty. \
+             The board is NOT in the state the hook reported",
+            mismatched
+                .iter()
+                .filter_map(|m| m["line"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    });
+    let mut out = json!({
+        "state": state,
+        "commanded": commanded_json,
+        "read": reading.overrides.levels_json(),
+        "mismatched": mismatched,
+        "settle_ms": settle.as_millis() as u64,
+        "read_at_ms": reading.read_at_ms,
+    });
+    if !unread.is_empty() {
+        out["unread"] = json!(unread);
+    }
+    if let Some(e) = &reading.error {
+        out["error"] = json!(e);
+    }
+    Some((out, warning))
+}
+
+/// Put a readback into a response; a mismatch carries its explanation in
+/// `pin_readback.why` until [`fail_on_readback`] turns it into the error.
+fn attach_readback(payload: &mut Value, readback: Option<(Value, Option<String>)>) {
+    if let Some((mut rb, why)) = readback {
+        if let Some(w) = why {
+            rb["why"] = json!(w);
+        }
+        payload["pin_readback"] = rb;
+    }
+}
+
+/// A response whose readback mismatched becomes a PIN_READBACK_MISMATCH error
+/// carrying the whole response: the board WAS actuated, and the caller needs
+/// the epoch as much as the lines.
+fn fail_on_readback(payload: Value) -> Result<Value> {
+    if payload["pin_readback"]["state"] != "mismatch" {
+        return Ok(payload);
+    }
+    let why = payload["pin_readback"]["why"]
+        .as_str()
+        .unwrap_or("the controller lines read back differ from what the action left")
+        .to_string();
+    Err(ToolError::new(ErrorCode::PinReadbackMismatch, why).with_detail(payload))
+}
+
+fn finish_readback(mut payload: Value, readback: Option<(Value, Option<String>)>) -> Result<Value> {
+    attach_readback(&mut payload, readback);
+    fail_on_readback(payload)
 }
 
 /// Render an overrides reading for a tool response.

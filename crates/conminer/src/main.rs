@@ -101,7 +101,7 @@ enum Cmd {
     /// native for the Bughopper's reason and one more: the pins are LEVELS, and
     /// a script killed mid-sequence would leave a strap latched.
     TacPower {
-        /// on | off | cycle | reset | id | power-state | mode
+        /// on | off | cycle | reset | id | power-state | boot-overrides | mode
         action: String,
         /// Boot mode for `mode`: EDL | SAIL_EDL | UEFI | FASTBOOT | clear.
         #[arg(default_value = "")]

@@ -100,6 +100,11 @@ pub enum ErrorCode {
     /// serial appeared. The board was actuated: it is booting, just not into
     /// fastboot, and `detail.boot_id` is the epoch that boot landed in.
     FastbootNotEntered,
+    /// An action ran and the controller's lines, read back after its settle
+    /// time, are not what the hook left: something wrote them after the hook
+    /// released them. The board was actuated; `detail.pin_readback.mismatched`
+    /// names the lines and `detail.boot_id` the epoch.
+    PinReadbackMismatch,
     /// Low-level `send` passthrough is disabled by config.
     SendDisabled,
 
@@ -208,6 +213,11 @@ impl ErrorCode {
                  devices that were on the bus; read the boot epoch in detail.boot_id to see \
                  what the boot loader did with the key"
             }
+            PinReadbackMismatch => {
+                "the board was actuated but its controller lines changed after the hook let go \
+                 of them; do not trust the hook's reported levels, and find what writes the \
+                 controller (detail.pin_readback.mismatched names the lines)"
+            }
             SendDisabled => {
                 "set CONMINER_RUNNER_ALLOW_RAW_SEND=true in the node's .env (or \
                  runner.allow_raw_send=true in conminer.toml) to enable the passthrough"
@@ -263,6 +273,7 @@ impl ErrorCode {
             ErrorCode::AwayInEdl,
             ErrorCode::NormalBootAborted,
             ErrorCode::FastbootNotEntered,
+            ErrorCode::PinReadbackMismatch,
             ErrorCode::SendDisabled,
             ErrorCode::HookNotConfigured,
             ErrorCode::HookFailed,

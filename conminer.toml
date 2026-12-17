@@ -297,6 +297,10 @@ boot_mode = "conminer tac-power mode {mode} --device {device}"
 # `md_resout` is the SoC reporting back. Until that line is shown to track a
 # real power cycle on this board, neither is presented as a measurement.
 power_state = "conminer tac-power power-state --device {device}"
+# The strap and key lines, read off the chip. They are levels and hold across
+# boots until something writes them.
+boot_overrides = "conminer tac-power boot-overrides --device {device}"
+readback_settle_ms = 5000             # the GPIO ttys are rebound when the hook exits
 # Four distinct strap sequences from the board's TAC config. SAIL_EDL straps the
 # SAIL domain only; EDL straps the main domain as well.
 boot_modes = ["EDL", "SAIL_EDL", "UEFI", "FASTBOOT"]
@@ -316,6 +320,8 @@ controls = "*ALPACA-LITE_MTP_DEBUG_BOARD*"
 power = "conminer tac-power {action} --settle {off_settle} --device {device}"
 boot_mode = "conminer tac-power mode {mode} --fastboot-hold-ms {fastboot_hold_ms} --device {device}"
 power_state = "conminer tac-power power-state --device {device}"
+boot_overrides = "conminer tac-power boot-overrides --device {device}"
+readback_settle_ms = 5000             # the GPIO ttys are rebound when the hook exits
 boot_modes = ["EDL", "UEFI", "FASTBOOT", "EUD", "USB_OFF", "USB_ON"]
 line_modes = ["USB_OFF", "USB_ON"]
 mode_enters_immediately = true

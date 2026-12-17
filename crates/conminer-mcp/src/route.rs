@@ -478,6 +478,7 @@ fn parse_code(code: &str) -> ErrorCode {
         "AWAY_IN_EDL" => ErrorCode::AwayInEdl,
         "NORMAL_BOOT_ABORTED" => ErrorCode::NormalBootAborted,
         "FASTBOOT_NOT_ENTERED" => ErrorCode::FastbootNotEntered,
+        "PIN_READBACK_MISMATCH" => ErrorCode::PinReadbackMismatch,
         _ => ErrorCode::Internal,
     }
 }
@@ -506,6 +507,7 @@ mod tests {
             ErrorCode::AwayInEdl,
             ErrorCode::NormalBootAborted,
             ErrorCode::FastbootNotEntered,
+            ErrorCode::PinReadbackMismatch,
         ] {
             assert_eq!(
                 parse_code(c.as_str()),

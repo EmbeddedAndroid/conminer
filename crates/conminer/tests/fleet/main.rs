@@ -2588,6 +2588,7 @@ fn the_published_controls_name_the_controller_that_drives_the_board() {
         mode_enters_immediately: false,
         line_modes: Vec::new(),
         fastboot_hold_ms: 10_000,
+        readback_settle_ms: 0,
     }];
     let cfg = conminer_core::config::Config {
         controllers,

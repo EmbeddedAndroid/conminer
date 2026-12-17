@@ -9,8 +9,8 @@
 
 use anyhow::{bail, Result};
 use conminer_core::tac::{
-    boot_modes, catalogue, run_sequence, sequence_timed, Action, PinSink, Step, Tac, TacProbe,
-    TacProfile,
+    boot_modes, catalogue, render_overrides, run_sequence, sequence_timed, Action, PinSink, Step,
+    Tac, TacProbe, TacProfile,
 };
 
 /// The longest FASTBOOT hold accepted: the whole sequence must finish inside
@@ -58,6 +58,28 @@ pub fn run(
             }
         }
         println!("tac-power: id ok");
+        return Ok(());
+    }
+
+    // The `boot_overrides` read hook: the lines that decide the next boot, read
+    // off the chip. Read-only for the same reasons as `id`.
+    if action == "boot-overrides" {
+        let probe = TacProbe::open(serial, device, extra)?;
+        let mut buses = std::collections::BTreeMap::new();
+        for bus in &probe.profile.gpio_buses {
+            buses.insert(*bus, probe.read_bus(*bus).ok());
+        }
+        print!(
+            "{}",
+            render_overrides(&probe.profile, "", true, |p| {
+                buses
+                    .get(&p.bus)
+                    .copied()
+                    .flatten()
+                    .map(|v| v & p.mask() != 0)
+            })
+        );
+        println!("tac-power: boot-overrides ok");
         return Ok(());
     }
 
@@ -152,6 +174,16 @@ pub fn run(
             println!("    {n} = {}", u8::from(*v));
         }
     }
+    // What this action left on the override lines. The channels go back to
+    // ftdi_sio when this process exits, so conminer reads them back afterwards
+    // and compares against these.
+    let profile = tac.profile.clone();
+    print!(
+        "{}",
+        render_overrides(&profile, "commanded ", false, |p| {
+            tac.shadow(p.bus).map(|v| v & p.mask() != 0)
+        })
+    );
     println!("tac-power: {} ok", act.as_str());
     Ok(())
 }

@@ -25,10 +25,13 @@
 //!    would release it and boot the board back up on the way out of a
 //!    `power off`. This driver deliberately leaves the chip exactly as the
 //!    action left it.
-//! 3. **`ftdi_sio` is not rebound afterwards.** Rebinding puts the channel back
-//!    into UART mode, which drops the same levels. `ftdi::rebind_ftdi_sio` only
-//!    ever touches interface 0, so a console-carrying channel is restored while
-//!    a GPIO channel is left alone — verified against this board.
+//! 3. **The GPIO channels come back as ttys after every action.** The claim
+//!    is `USBDEVFS_DISCONNECT_CLAIM`, so the kernel rebinds `ftdi_sio` to them
+//!    when the hook exits. The levels survive the rebind, but anything that
+//!    then opens the tty and writes to it writes the pins: ModemManager's
+//!    `AT\r` probe left 0x0D on both buses of an MTP and held its power key.
+//!    So every action reports the levels it left (`commanded NAME=0|1`) and
+//!    conminer reads them back after the rebind instead of assuming they held.
 
 use crate::error::{ErrorCode, Result, ToolError};
 use serde_json::Value;
@@ -812,14 +815,83 @@ fn mtp_sequence(
             Step::Set("usb1", false),
             Step::Set("TC_READY_N", true),
         ],
-        // Every strap and button released, power untouched.
-        Action::Clear => ["pedl", "volup", "voldn", "pkey", "eud"]
+        // Every strap and button released, and PS_HOLD no longer forced;
+        // power untouched.
+        Action::Clear => ["pedl", "volup", "voldn", "pkey", "eud", "pshold"]
             .into_iter()
-            .filter(|n| *n != "eud" || has_eud)
+            .filter(|n| profile.pins.contains_key(*n))
             .map(|n| Step::Set(n, false))
             .collect(),
     };
     Ok(steps)
+}
+
+/// The lines that decide how the board comes up next, with the boot mode
+/// that asserts each one, for a family's sequences.
+///
+/// A TAC pin is a level and holds until something writes it again, so these
+/// are boot-mode overrides in the same sense as a Bantam's latched straps.
+/// The key lines are here too: a power key or PS_HOLD left asserted holds the
+/// board in a PMIC reset loop, and nothing else would show it.
+pub fn override_lines(profile: &TacProfile) -> Vec<(&'static str, Option<&'static str>)> {
+    let lines: &[(&'static str, Option<&'static str>)] = match profile.family {
+        TacFamily::Ride => &[
+            ("sw_dnld", Some("EDL")),
+            ("ss_force_edl", Some("SAIL_EDL")),
+            ("uefi", Some("UEFI")),
+            ("usb2", Some("FASTBOOT")),
+            ("kpd_pwr", None),
+        ],
+        TacFamily::Mtp => &[
+            ("pedl", Some("EDL")),
+            ("volup", Some("UEFI")),
+            ("voldn", Some("FASTBOOT")),
+            ("eud", Some("EUD")),
+            ("pkey", None),
+            ("pshold", None),
+        ],
+    };
+    lines
+        .iter()
+        .copied()
+        .filter(|(pin, _)| profile.pins.contains_key(*pin))
+        .collect()
+}
+
+/// The override lines as `{prefix}NAME=0|1|unknown`, one per line, in the
+/// `boot_overrides` read-hook format. `level` answers for one pin; `None` is
+/// a pin that could not be read.
+///
+/// `with_modes` adds the `mode <MODE> asserts <NAME>` table a read hook
+/// declares, so a held line lights the mode that set it.
+pub fn render_overrides(
+    profile: &TacProfile,
+    prefix: &str,
+    with_modes: bool,
+    level: impl Fn(PinRef) -> Option<bool>,
+) -> String {
+    let mut out = String::new();
+    let lines = override_lines(profile);
+    for (pin, _) in &lines {
+        let name = pin.to_ascii_uppercase();
+        let v = match profile.pin(pin).and_then(&level) {
+            Some(true) => "1",
+            Some(false) => "0",
+            None => "unknown",
+        };
+        out.push_str(&format!("{prefix}{name}={v}\n"));
+    }
+    if with_modes {
+        for (pin, mode) in &lines {
+            if let Some(mode) = mode {
+                out.push_str(&format!(
+                    "mode {mode} asserts {}\n",
+                    pin.to_ascii_uppercase()
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// Boot modes a profile can actually select, for the controller config.
@@ -1657,6 +1729,75 @@ mod tests {
             sequence_timed(&ride, Action::Fastboot, 1500, 1).unwrap(),
             sequence_timed(&ride, Action::Fastboot, 1500, 50_000).unwrap()
         );
+    }
+
+    /// Regression: a ModemManager probe left PS_HOLD
+    /// forced (C0) beside the held keys, and `clear` did not release it.
+    #[test]
+    fn mtp_clear_also_releases_ps_hold() {
+        assert!(mtp_steps(Action::Clear).contains(&Step::Set_("pshold", false)));
+    }
+
+    #[test]
+    fn override_lines_name_each_family_s_straps_and_keys() {
+        let mtp = override_lines(&TacProfile::alpaca_lite_mtp());
+        assert_eq!(
+            mtp,
+            vec![
+                ("pedl", Some("EDL")),
+                ("volup", Some("UEFI")),
+                ("voldn", Some("FASTBOOT")),
+                ("eud", Some("EUD")),
+                ("pkey", None),
+                ("pshold", None),
+            ]
+        );
+        let ride = override_lines(&TacProfile::ride_micro_4_0());
+        assert!(ride.contains(&("sw_dnld", Some("EDL"))), "{ride:?}");
+        assert!(
+            !ride.iter().any(|(p, _)| *p == "pwr_off"),
+            "power is not an override"
+        );
+        // A drop-in without a line simply does not report it.
+        let mut p = TacProfile::alpaca_lite_mtp();
+        p.pins.remove("pshold");
+        assert!(!override_lines(&p).iter().any(|(n, _)| *n == "pshold"));
+    }
+
+    /// The bytes ModemManager's `AT\r` left on both buses, 0x0D, render as
+    /// the held lines a reader can name.
+    #[test]
+    fn overrides_render_in_the_read_hook_format() {
+        let p = TacProfile::alpaca_lite_mtp();
+        let out = render_overrides(&p, "", true, |pin| Some(0x0Du8 & pin.mask() != 0));
+        let parsed = crate::overrides::BootOverrides::parse(&out);
+        assert_eq!(
+            parsed.asserted(),
+            vec!["VOLUP", "VOLDN", "PKEY", "PSHOLD"],
+            "{out}"
+        );
+        assert_eq!(
+            parsed.mode_level("EDL"),
+            Some(crate::overrides::Level::Released),
+            "{out}"
+        );
+        assert_eq!(
+            parsed.mode_level("UEFI"),
+            Some(crate::overrides::Level::Asserted),
+            "{out}"
+        );
+        // A bus that could not be read is unknown, never released.
+        let out = render_overrides(&p, "", false, |pin| (pin.bus == 'C').then_some(false));
+        let parsed = crate::overrides::BootOverrides::parse(&out);
+        assert_eq!(
+            parsed.unknown(),
+            vec!["PEDL", "VOLUP", "VOLDN", "EUD", "PKEY"],
+            "{out}"
+        );
+        assert!(!out.contains("mode "), "{out}");
+        // The commanded block carries its prefix on every line.
+        let out = render_overrides(&p, "commanded ", false, |_| Some(false));
+        assert!(out.lines().all(|l| l.starts_with("commanded ")), "{out}");
     }
 
     #[test]

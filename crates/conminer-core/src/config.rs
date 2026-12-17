@@ -1048,6 +1048,15 @@ pub struct ControllerProfile {
     /// board timing and tunable without a rebuild.
     #[serde(default = "d_fastboot_hold_ms")]
     pub fastboot_hold_ms: u64,
+    /// How long to wait after an action hook exits before reading the
+    /// controller's lines back, in ms.
+    ///
+    /// An FTDI GPIO channel is handed back to `ftdi_sio` when the hook exits,
+    /// and whatever opens the new tty can write the pins (ModemManager's probe
+    /// did, 27 ms after the rebind). Reading straight away would see the
+    /// levels before that write and report them as held.
+    #[serde(default)]
+    pub readback_settle_ms: u64,
 }
 
 /// Shared glob test, so controller matching and the discovery include/exclude
@@ -1507,6 +1516,7 @@ fn d_controllers() -> Vec<ControllerProfile> {
             mode_enters_immediately: false,
             line_modes: Vec::new(),
             fastboot_hold_ms: d_fastboot_hold_ms(),
+            readback_settle_ms: 0,
         },
         ControllerProfile {
             name: "bughopper".into(),
@@ -1539,6 +1549,7 @@ fn d_controllers() -> Vec<ControllerProfile> {
             mode_enters_immediately: true,
             line_modes: Vec::new(),
             fastboot_hold_ms: d_fastboot_hold_ms(),
+            readback_settle_ms: 0,
             // Claiming the USB interface, holding PM_RESIN_N for 6s and settling
             // measures ~35s wall -- past the 30s global default, which made
             // `power off` and `cycle` unusable through MCP on this board.
@@ -1576,7 +1587,7 @@ fn d_controllers() -> Vec<ControllerProfile> {
             // track a real power cycle on this board -- so the readback is
             // reported as evidence, not as a verdict.
             power_state: Some("conminer tac-power power-state --device {device}".into()),
-            boot_overrides: None,
+            boot_overrides: Some("conminer tac-power boot-overrides --device {device}".into()),
             boot_mode_release: None,
             flash: None,
             // Four real modes, each a distinct strap sequence in the vendor's
@@ -1594,6 +1605,7 @@ fn d_controllers() -> Vec<ControllerProfile> {
             mode_enters_immediately: true,
             line_modes: Vec::new(),
             fastboot_hold_ms: d_fastboot_hold_ms(),
+            readback_settle_ms: 5000,
             // The longest sequence (UEFI) holds for 8s after a 1.5s off, and
             // EDL for 5s; the 30s global default leaves no margin for the USB
             // claim on top.
@@ -1626,7 +1638,7 @@ fn d_controllers() -> Vec<ControllerProfile> {
             // The config has no feedback line, so this answers "unknown" with
             // the commanded state beside it.
             power_state: Some("conminer tac-power power-state --device {device}".into()),
-            boot_overrides: None,
+            boot_overrides: Some("conminer tac-power boot-overrides --device {device}".into()),
             boot_mode_release: None,
             flash: None,
             boot_modes: vec![
@@ -1640,6 +1652,7 @@ fn d_controllers() -> Vec<ControllerProfile> {
             mode_enters_immediately: true,
             line_modes: vec!["USB_OFF".into(), "USB_ON".into()],
             fastboot_hold_ms: d_fastboot_hold_ms(),
+            readback_settle_ms: 5000,
             // UEFI holds the power key for 20s after ~1.4s of power-up.
             power_timeout_s: Some(60),
             // Added to the vendor's own 500ms off-time.
@@ -1673,6 +1686,7 @@ fn d_controllers() -> Vec<ControllerProfile> {
             mode_enters_immediately: true,
             line_modes: Vec::new(),
             fastboot_hold_ms: d_fastboot_hold_ms(),
+            readback_settle_ms: 0,
             power_timeout_s: None,
             // Added to the vendor's own 500 ms off-time.
             off_settle_s: 1.5,
@@ -3126,6 +3140,7 @@ mod tests {
             mode_enters_immediately: false,
             line_modes: Vec::new(),
             fastboot_hold_ms: d_fastboot_hold_ms(),
+            readback_settle_ms: 0,
         }]
     }
 
@@ -3258,6 +3273,7 @@ mod tests {
                 mode_enters_immediately: true,
                 line_modes: Vec::new(),
                 fastboot_hold_ms: d_fastboot_hold_ms(),
+                readback_settle_ms: 0,
             }],
             ..Default::default()
         };

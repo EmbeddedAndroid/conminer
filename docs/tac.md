@@ -96,6 +96,34 @@ is not enough, because the board's running OS can present it too.
 The file is read on every call, so updating it when the boot loader changes
 needs no restart.
 
+## Reading the lines back
+
+The GPIO channels are claimed with `USBDEVFS_DISCONNECT_CLAIM`, so the
+kernel rebinds `ftdi_sio` to them when the hook exits and they reappear as
+ttys. The levels survive the rebind, but whatever opens such a tty writes
+the pins: in async bit-bang every byte is the new level. ModemManager's
+`AT\r` probe left 0x0D on both buses of an MTP, which holds the power key,
+both volume keys and PS_HOLD, and the PMIC reset the board every 15 s
+("keypad S3").
+
+So conminer does not trust the hook's account of the levels:
+
+- `tac-power boot-overrides` reads the strap and key lines off the chip
+  without claiming anything (`PEDL VOLUP VOLDN EUD PKEY PSHOLD` on the MTP,
+  `SW_DNLD SS_FORCE_EDL UEFI USB2 KPD_PWR` on the RIDE). It is the
+  profile's `boot_overrides` hook, so `boot_overrides`, `diagnose` and the
+  dashboard show what is held, and `normal_boot` proves its release by
+  reading them.
+- Every action prints the levels it left as `commanded NAME=0|1`. After
+  `power`, `boot_mode` and `normal_boot`, conminer waits the profile's
+  `readback_settle_ms` (5000 for both TAC profiles), reads the lines again
+  and compares. The response carries `pin_readback` (`match`, `unknown`,
+  or `unverified` without a read hook). A line that reads differently from
+  what the action left fails the call with `PIN_READBACK_MISMATCH`;
+  `detail.pin_readback.mismatched` names the lines and `detail.boot_id` the
+  boot the action started.
+- `mode clear` on the MTP also releases `pshold`.
+
 ## Physical switches
 
 On the MTP the Alpaca-lite only drives the board when the `ALPACA DISABLE`

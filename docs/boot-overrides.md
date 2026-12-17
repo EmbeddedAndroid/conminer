@@ -169,6 +169,18 @@ trailer is fine.
 `boot_mode_release` releases the one line `{mode}` holds and nothing else, and
 must refuse a mode that holds none.
 
+## Reading back after an action
+
+An action hook may also print the levels it left, one `commanded NAME=0|1`
+per line in the same names. When it does and the profile has a read hook,
+`power`, `boot_mode` and `normal_boot` wait the profile's `readback_settle_ms`,
+read the lines again and report `pin_readback`. A line that reads differently
+from what the hook left fails the call with `PIN_READBACK_MISMATCH` (the board
+was actuated; `detail` carries the whole response). The TAC profiles do this,
+because their GPIO channels are rebound as ttys after every action and can be
+written by whatever opens them (tac.md). A hook that prints no `commanded`
+lines, such as the Bantam's, is not compared.
+
 The shipped `bantam-power` sets, reads, releases one and releases all from a
 single mode-to-line table, so they cannot disagree about what "the overrides"
 are, and a test sets every shipped mode and reads it back to hold the table to

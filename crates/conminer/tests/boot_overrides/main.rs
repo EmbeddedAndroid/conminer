@@ -150,6 +150,7 @@ impl Rig {
                 mode_enters_immediately: false,
                 line_modes: Vec::new(),
                 fastboot_hold_ms: 10_000,
+                readback_settle_ms: 0,
             });
 
         let clock = Arc::new(conminer_core::clock::StepClock::default());
