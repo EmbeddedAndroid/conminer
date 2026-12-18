@@ -50,8 +50,11 @@ flash = "/usr/local/libexec/conminer/hooks/qdl-flash --board /etc/conminer/site.
 # boot_mode EDL come from the Bughopper profile. The hook writes eMMC through
 # the QDL device whose serial is in /exports/unoq-flash/edl-serial; the caller
 # puts the board in EDL first and power-cycles it afterwards.
+# usb_ports: the Bughopper is on 1-2, the UNO Q USB-C enumerates EDL on
+# 4-2.1 (3-2.1 is the USB2 side of the same hub port).
 [devices."/dev/serial/by-id/usb-Arduino_Bughopper_DK0HEL8B-if00-port0"]
 nickname = "unoq-demo"
+usb_ports = ["1-2", "3-2.1", "4-2.1"]
 
 [devices."/dev/serial/by-id/usb-Arduino_Bughopper_DK0HEL8B-if00-port0".hooks]
 flash = "/usr/local/libexec/conminer/hooks/qdl-flash --board /etc/conminer/site.d/flash/unoq.board --device {device} {image}"
