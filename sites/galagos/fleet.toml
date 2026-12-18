@@ -31,6 +31,12 @@ flash = "/usr/local/libexec/conminer/hooks/qdl-flash --board /etc/conminer/site.
 
 [devices."/dev/serial/by-id/usb-FTDI_ALPACA-LITE_MTP_DEBUG_BOARD_FTBECAA0-if01-port0"]
 
+# galagos: Glymur CRD (SiP, Alpaca-lite FTAHWFP2), "glymur-crd" (AP UART) and
+# "glymur-crd-ec". The hook writes SPI-NOR partitions by label or reads them;
+# the caller puts the board in EDL first.
+[devices."/dev/serial/by-id/usb-FTDI_ALPACA-LITE_MTP_DEBUG_BOARD_FTAHWFP2-if00-port0".hooks]
+flash = "/usr/local/libexec/conminer/hooks/qdl-flash --board /etc/conminer/site.d/flash/glymur-crd.board {image}"
+
 # galagos: IQ-9 EVK (QCS9075, TAC RIDE MICRO 4.0 FTAFIF1Q). The hook writes
 # only the SAIL NOR SAIL_HYP or SAIL_HYP_BKUP window, or reads a backup; the
 # caller puts the board in SAIL_EDL first.

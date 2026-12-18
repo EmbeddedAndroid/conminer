@@ -1,0 +1,19 @@
+# Glymur CRD (SiP grid Glymur_SIP_5_2_6_X, Alpaca-lite FTAHWFP2), SPI-NOR,
+# 64 MiB, 4 KiB sectors, one physical partition. Partitions are written by
+# label so the board's own GPT and cdt (platform subtype 1) are never
+# replaced; its layout differs from the LAVA glymur-crd kit GPT (no dtb_a/b,
+# backups shifted). The EDL programmer is the stock xbl_s_devprg_ns.melf
+# each set carries in SHA256SUMS. Full NOR backup:
+# GLYMURREAD-crd-nor-full-20261218 (sha256 bdefbaa5...).
+# qdl runs --skip-reset; the caller power-cycles and checks the fingerprint.
+stage /exports/glymur-flash
+storage spinor
+sector_bytes 4096
+runtime runtime qdl-v2.8-46-g657f12f
+programmer xbl_s_devprg_ns.melf
+reset no
+timeout_s 300
+
+ref read GLYMURREAD-[A-Za-z0-9._-]+ own-programmer
+ref parts GLYMUR-STOCK-[A-Za-z0-9._-]+ own-programmer
+ref parts GLYMURFP-[0-9]{8}-[0-9]{6}[A-Za-z0-9._-]* own-programmer
