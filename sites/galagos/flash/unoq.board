@@ -1,5 +1,8 @@
-# Arduino UNO Q (Bughopper console), eMMC, 512-byte sectors. Images are
-# staged in work/ and named by digest: v1:<efi|rootfs>:<sha256>:<file>.
+# Arduino UNO Q (Bughopper console), eMMC, 512-byte sectors. Two kinds of image:
+# digest-named efi or rootfs images staged in work/ (v1:<efi|rootfs>:<sha256>:<file>),
+# and full flat sets named UQADSP-<yymmdd>-<n>, which carry their own
+# prog_firehose_ddr.elf and replace every partition, the boot firmware and GPT
+# included. The flat sets lay out efi and rootfs where the digest lines expect.
 # qdl runs --skip-reset; the caller power-cycles and checks the fingerprint.
 stage /exports/unoq-flash
 storage emmc
@@ -9,10 +12,11 @@ firehose firehose firehose-1eb4437c5265
 programmer prog_firehose_ddr.elf
 reset no
 timeout_s 240
-console /dev/serial/by-id/usb-Arduino_Bughopper_DK0HEVIC-if00-port0
+console /dev/serial/by-id/usb-Arduino_Bughopper_DK0HEL8B-if00-port0
 digest_dir work
 
 ref digest v1:[a-z0-9_]+:[0-9a-f]{64}:[A-Za-z0-9_.-]+
+ref xml UQADSP-[0-9]{6}-[0-9]+ own-programmer
 
 # efi must fill the partition. rootfs is written by label; its readback window
 # is pinned to where the current GPT places it, so a moved partition fails the

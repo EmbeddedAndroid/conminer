@@ -39,13 +39,22 @@ flash = "/usr/local/libexec/conminer/hooks/qdl-flash --board /etc/conminer/site.
 
 # fio: Arduino VENTUNO Q (QCS8275), "ventuno-q2" (fio/ventuno-q2 from a peer),
 # on Bughopper DK0HEVIC; power and boot_mode come from the Bughopper profile.
-# Its own USB device is usb-Arduino_VENTUNO_Q_-_ventunoq_3946702597-if01. The
-# UNO Q that used this Bughopper is unwired (flash/unoq.board kept).
+# Its own USB device is usb-Arduino_VENTUNO_Q_-_ventunoq_3946702597-if01.
 [devices."/dev/serial/by-id/usb-Arduino_Bughopper_DK0HEVIC-if00-port0"]
 nickname = "ventuno-q2"
 
 [devices."/dev/serial/by-id/usb-Arduino_Bughopper_DK0HEVIC-if00-port0".hooks]
 flash = "/usr/local/libexec/conminer/hooks/qdl-flash --board /etc/conminer/site.d/flash/ventuno-q.board --device {device} {image}"
+
+# fio: Arduino UNO Q (QRB2210), "unoq-demo", on Bughopper DK0HEL8B; power and
+# boot_mode EDL come from the Bughopper profile. The hook writes eMMC through
+# the QDL device whose serial is in /exports/unoq-flash/edl-serial; the caller
+# puts the board in EDL first and power-cycles it afterwards.
+[devices."/dev/serial/by-id/usb-Arduino_Bughopper_DK0HEL8B-if00-port0"]
+nickname = "unoq-demo"
+
+[devices."/dev/serial/by-id/usb-Arduino_Bughopper_DK0HEL8B-if00-port0".hooks]
+flash = "/usr/local/libexec/conminer/hooks/qdl-flash --board /etc/conminer/site.d/flash/unoq.board --device {device} {image}"
 
 # fio: Nord IQ10 RRD (SA8797P, Bantam IQ10RRDXXBANTAMTDC000034VG8). if02 is the
 # AP console, if03 SAIL. The hook writes UFS through the QDL device whose serial
