@@ -1046,6 +1046,7 @@ function refusalText(r) {
   return {
     other_branch: "no controller: only on another USB branch",
     shared_hub: "no controller: several boards share this hub",
+    bound_absent: "no controller: its bound controller is absent",
   }[r.reason] || "no controller: refused";
 }
 

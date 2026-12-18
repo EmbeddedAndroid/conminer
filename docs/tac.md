@@ -164,7 +164,7 @@ controller on the console instead:
 
 A bound console uses the profile whose `match` glob takes that controller,
 and only that controller: if it is not on the bus the console has no power
-hook. Its sibling consoles stay unbound and get no buttons; actuate the
+hook, and its `controller_refusal` reads `bound_absent`. Its sibling consoles stay unbound and get no buttons; actuate the
 board through the bound one.
 
 ### Flashing

@@ -127,10 +127,10 @@ consoles, `2.2` for the controller); bind such a console with `controller =
 "<controller by-id path>"` in its `[devices]` section ([tac.md](tac.md)).
 
 A refused binding is published, not only logged: `controller_refusal`
-(`reason` is `other_branch` or `shared_hub`, plus `detail`) appears on the
-console's row in `/api/devices`, in `list_devices` `controls` and on its
-dashboard card. Each service logs a refusal once per console and reason, and
-again when the reason changes or the console returns to the bus.
+(`reason` is `other_branch`, `shared_hub` or `bound_absent`, plus `detail`)
+appears on the console's row in `/api/devices`, in `list_devices` `controls`
+and on its dashboard card. Each service logs a refusal once per console and
+reason, and again when the reason changes or the console returns to the bus.
 
 ## Storage
 

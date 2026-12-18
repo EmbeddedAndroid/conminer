@@ -1393,3 +1393,53 @@ fn a_bound_console_is_never_reported_and_a_later_refusal_is() {
     resolve_all(&cfg, console, &refused, 5);
     assert_eq!(conminer_core::config::refusal_counts(console).reported, 1);
 }
+
+/// A bound console whose controller is off the bus is refused on every pass,
+/// through the topology and the name-only resolvers alike: one refusal,
+/// logged once and published, never a fallback to another controller.
+#[test]
+fn an_absent_bound_controller_is_a_refusal_reported_once() {
+    use conminer_core::config::{refusal_counts, ControllerRefusal};
+    let console = "/dev/serial/by-id/usb-FTDI_BoundA_UART_BND0001-if00-port0";
+    let console_path = Some("pci-0000:00:14.0-usb-0:2.1:1.0-port0");
+    let mut cfg = shipped();
+    cfg.devices.entry(console.into()).or_default().controller = Some(PSOC_EPM.into());
+    let absent = [(console, console_path)];
+
+    let refusal = cfg
+        .controller_binding(console, console_path, absent.iter().copied())
+        .unwrap_err();
+    assert_eq!(
+        refusal,
+        ControllerRefusal::BoundAbsent {
+            controller: PSOC_EPM.into()
+        }
+    );
+    assert_eq!(refusal.to_json()["reason"], "bound_absent");
+
+    for _ in 0..20 {
+        assert_eq!(
+            cfg.controller_port_for(console, console_path, absent.iter().copied()),
+            None
+        );
+        let hook = cfg
+            .power_hook_for(console, console, [console])
+            .expect("tac-psoc hook");
+        assert_eq!(hook.controller, None);
+    }
+    let n = refusal_counts(console);
+    assert!(
+        n.refused >= 40,
+        "every resolution must have refused it: {n:?}"
+    );
+    assert_eq!(n.reported, 1, "{n:?}");
+
+    let back = [
+        (console, console_path),
+        (PSOC_EPM, Some("pci-0000:00:14.0-usb-0:2.2:1.1")),
+    ];
+    assert_eq!(
+        cfg.controller_binding(console, console_path, back.iter().copied()),
+        Ok(Some(PSOC_EPM.to_string()))
+    );
+}

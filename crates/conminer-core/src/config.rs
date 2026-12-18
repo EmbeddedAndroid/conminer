@@ -1774,8 +1774,8 @@ pub fn topology_group(by_path: Option<&str>) -> Option<String> {
 
 /// Why a console that a controller profile claims was bound to no controller.
 ///
-/// Both are deliberate refusals, not faults: binding would actuate a board
-/// that topology cannot prove is this console's.
+/// Each is a deliberate refusal, not a fault: binding would actuate a board
+/// that cannot be proven to be this console's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum ControllerRefusal {
@@ -1783,6 +1783,8 @@ pub enum ControllerRefusal {
     OtherBranch,
     /// More than one controller adapter shares this console's hub.
     SharedHub { controllers: Vec<String> },
+    /// The controller this console is bound to by name is not present.
+    BoundAbsent { controller: String },
 }
 
 impl ControllerRefusal {
@@ -1790,6 +1792,7 @@ impl ControllerRefusal {
         match self {
             Self::OtherBranch => "other_branch",
             Self::SharedHub { .. } => "shared_hub",
+            Self::BoundAbsent { .. } => "bound_absent",
         }
     }
 
@@ -1803,6 +1806,10 @@ impl ControllerRefusal {
                  refusing to guess which board it powers: give each board's consoles their \
                  own power hook in conminer.toml, or put each harness on its own hub",
                 controllers.join(", ")
+            ),
+            Self::BoundAbsent { controller } => format!(
+                "the controller this console is bound to ({controller}) is not present; \
+                 not falling back to another one"
             ),
         }
     }
@@ -2778,24 +2785,23 @@ impl Config {
     }
 
     /// For a bound console: the bound controller if it is among `present`,
-    /// else `Some(None)`; never another controller. `None` when unbound.
+    /// else a refusal; never another controller. `None` when unbound.
     /// Matched on the by-id name with or without its directory.
     fn bound_controller_present<'a>(
         &self,
         canonical: &str,
         mut present: impl Iterator<Item = &'a str>,
-    ) -> Option<Option<String>> {
+    ) -> Option<std::result::Result<String, ControllerRefusal>> {
         let bound = self.bound_controller(canonical)?;
         let base = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
-        let found = present.find(|n| base(n) == base(bound)).map(str::to_string);
-        if found.is_none() {
-            tracing::warn!(
-                console = %canonical,
-                controller = %bound,
-                "the controller this console is bound to is not present; not falling back"
-            );
-        }
-        Some(found)
+        Some(
+            present
+                .find(|n| base(n) == base(bound))
+                .map(str::to_string)
+                .ok_or_else(|| ControllerRefusal::BoundAbsent {
+                    controller: bound.to_string(),
+                }),
+        )
     }
 
     /// Is this by-id name a board controller (of any profile)?
@@ -2820,11 +2826,14 @@ impl Config {
         present: impl IntoIterator<Item = &'a str>,
     ) -> Option<String> {
         let c = self.controller_for(canonical)?;
-        let mut present = present.into_iter();
-        if let Some(bound) = self.bound_controller_present(canonical, &mut present) {
-            return bound;
+        let present: Vec<&str> = present.into_iter().collect();
+        if let Some(bound) = self.bound_controller_present(canonical, present.iter().copied()) {
+            let self_present = present.contains(&canonical);
+            report_refusal(canonical, bound.as_ref().err(), self_present);
+            return bound.ok();
         }
         present
+            .into_iter()
             .find(|name| glob_match(&c.match_glob, name))
             .map(|s| s.to_string())
     }
@@ -2883,7 +2892,7 @@ impl Config {
         if let Some(bound) = self
             .bound_controller_present(canonical, present.clone().into_iter().map(|(name, _)| name))
         {
-            return Ok(bound);
+            return bound.map(Some);
         }
         let mine = topology_group(by_path);
 
