@@ -1715,10 +1715,10 @@ pub fn registry() -> &'static [Tool] {
                         "description": "Only templates at least this severe."},
                     "new_only": {"type": "boolean", "description":
                         "Only templates first seen in the scoped session — the 'what's new?' query."},
-                    "vs_baseline": {"type": ["boolean","string"], "description":
+                    "vs_baseline": {"type": "string", "description":
                         "Only templates that did NOT fire in the blessed baseline epoch: 'what is \
-                         new versus the last boot that worked'. true uses the baseline named \
-                         'default'; pass a string to name another."},
+                         new versus the last boot that worked'. The baseline's name: 'default' \
+                         unless set_baseline was given another."},
                     "verdict": {"type": "array", "items": {"type": "string",
                         "enum": ["benign","known_bad","investigating","interesting"]},
                         "description": "Keep only templates carrying one of these verdicts."},
@@ -2047,12 +2047,12 @@ pub fn registry() -> &'static [Tool] {
                     "window": {"type": "integer", "minimum": 2, "maximum": 200, "default": 20,
                         "description": "Lines per sliding window; only used with scope=window."},
                     "device": {"type": "string", "description": DEVICE_ARG},
-                    "devices": {"description":
-                        "§K3. Search SEVERAL stores in one call: \"all\", a list of selectors, or \
-                         a `tag:k=v` query. Mutually exclusive with `device`. Every hit gains a \
-                         `device` field and the response gains `by_device`. Excluded ports, \
-                         mined `file:` stores and derived `#` sub-devices are left out unless \
-                         `include_derived` is set."},
+                    "devices": {"type": "string", "description":
+                        "§K3. Search SEVERAL stores in one call: \"all\" or a `tag:k=v` query \
+                         (a JSON list of selectors is also taken). Mutually exclusive with \
+                         `device`. Every hit gains a `device` field and the response gains \
+                         `by_device`. Excluded ports, mined `file:` stores and derived `#` \
+                         sub-devices are left out unless `include_derived` is set."},
                     "include_derived": {"type": "boolean", "default": false, "description":
                         "Include `file:` pseudo-devices and `<console>#dmesg` sub-devices in a \
                          `devices` search."},
@@ -2141,9 +2141,9 @@ pub fn registry() -> &'static [Tool] {
                     "device": {"type": "string", "description": DEVICE_ARG},
                     // §K3: forwarded to `search`, so the cross-device form works
                     // here identically rather than being a second dialect.
-                    "devices": {"description":
-                        "\"all\", a list of selectors, or a `tag:k=v` query. Mutually exclusive \
-                         with `device`; every hit gains a `device` field."},
+                    "devices": {"type": "string", "description":
+                        "\"all\" or a `tag:k=v` query (a JSON list of selectors is also taken). \
+                         Mutually exclusive with `device`; every hit gains a `device` field."},
                     "include_derived": {"type": "boolean", "default": false},
                     "session": {"type": "integer"},
                     "max_results": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 50}
@@ -6015,7 +6015,7 @@ pub fn registry() -> &'static [Tool] {
             description: "Record a standing verdict on a template so it is not re-triaged every \
                           session: benign (hidden from the table of contents and waived by the \
                           regression gate), known_bad, investigating, or interesting. Pass \
-                          verdict=null to clear it.",
+                          no verdict (or null) to clear it.",
             mutating: true,
             schema: || json!({
                 "type": "object",
@@ -6023,9 +6023,9 @@ pub fn registry() -> &'static [Tool] {
                 "properties": {
                     "device": {"type": "string", "description": DEVICE_ARG},
                     "template_id": {"type": "integer"},
-                    "verdict": {"type": ["string","null"],
-                        "enum": ["benign","known_bad","investigating","interesting", null],
-                        "description": "null clears the verdict."},
+                    "verdict": {"type": "string",
+                        "enum": ["benign","known_bad","investigating","interesting"],
+                        "description": "Omitted or null clears the verdict."},
                     "note": {"type": "string", "description":
                         "Why. This is what a later session reads instead of re-deriving it."},
                     "ticket": {"type": "string"}
@@ -6141,8 +6141,8 @@ pub fn registry() -> &'static [Tool] {
         Tool {
             name: "set_baseline",
             description: "Bless an epoch as the reference point for 'what is new'. Later calls to \
-                          list_templates(vs_baseline=true) and boot_report then diff against the \
-                          last boot that actually worked, not merely against this session.",
+                          list_templates(vs_baseline='default') and boot_report then diff against \
+                          the last boot that actually worked, not merely against this session.",
             mutating: true,
             schema: || json!({
                 "type": "object",
@@ -6466,7 +6466,8 @@ pub fn registry() -> &'static [Tool] {
                     "device": {"type": "string", "description": DEVICE_ARG},
                     "source": {"type": "string", "description":
                         "Where it came from, e.g. jtag, power, flash, ci, note."},
-                    "data": {"description": "Any JSON payload. Stored verbatim."},
+                    "data": {"type": "object", "description":
+                        "The payload, stored verbatim. Any other JSON value is taken too."},
                     "at": {"type": "integer", "description":
                         "Unix ms. Defaults to now. The epoch is chosen from this."},
                     "boot": {"type": "integer", "description":
@@ -9672,6 +9673,56 @@ pub fn advertise() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Report #39: Gemini function calling rejects the whole tool list when one
+    /// property lacks a single-string `type` (a type list, a null enum value or
+    /// no type at all), so every argument a client sees must have one.
+    fn untyped(s: &Value, path: &str, out: &mut Vec<String>) {
+        const TYPES: [&str; 6] = ["string", "integer", "number", "boolean", "array", "object"];
+        for k in ["anyOf", "oneOf"] {
+            if let Some(alts) = s.get(k).and_then(Value::as_array) {
+                for (n, alt) in alts.iter().enumerate() {
+                    untyped(alt, &format!("{path}.{k}[{n}]"), out);
+                }
+                return;
+            }
+        }
+        let ty = s.get("type").and_then(Value::as_str);
+        if !ty.is_some_and(|t| TYPES.contains(&t)) {
+            out.push(format!(
+                "{path}: type {}",
+                s.get("type").unwrap_or(&Value::Null)
+            ));
+        }
+        if let Some(e) = s.get("enum").and_then(Value::as_array) {
+            if ty != Some("string") || e.iter().any(|v| !v.is_string()) {
+                out.push(format!("{path}: enum must list strings on a string type"));
+            }
+        }
+        if ty == Some("array") {
+            match s.get("items") {
+                Some(items) => untyped(items, &format!("{path}.items"), out),
+                None => out.push(format!("{path}: array without items")),
+            }
+        }
+        if let Some(props) = s.get("properties").and_then(Value::as_object) {
+            for (k, v) in props {
+                untyped(v, &format!("{path}.{k}"), out);
+            }
+        }
+        if let Some(v) = s.get("additionalProperties").filter(|v| v.is_object()) {
+            untyped(v, &format!("{path}.additionalProperties"), out);
+        }
+    }
+
+    #[test]
+    fn every_advertised_argument_has_a_single_type() {
+        let mut out = Vec::new();
+        for t in advertise_profile(true)["tools"].as_array().unwrap() {
+            untyped(&t["inputSchema"], t["name"].as_str().unwrap(), &mut out);
+        }
+        assert!(out.is_empty(), "untyped schema nodes:\n{}", out.join("\n"));
+    }
 
     #[test]
     fn every_tool_advertises_an_object_schema_with_no_extra_properties() {

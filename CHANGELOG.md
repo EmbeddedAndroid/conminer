@@ -96,6 +96,14 @@ changes behaviour without adding an entry (§14.9).
 
 ### Fixed
 
+- Gemini function calling (the Antigravity CLI) rejected the whole tool list
+  because a few arguments had no single JSON Schema `type`:
+  `annotate_template.verdict` (a type list with a null enum value),
+  `list_templates.vs_baseline` (a type list), `search.devices`,
+  `search_raw.devices` and `attach_evidence.data` (no type). Each now
+  advertises one type; the server still takes the old values (`null`, `true`,
+  a list of selectors, any JSON payload). A test walks every advertised schema
+  (report #39).
 - A board's learned USB devices (`usb_identity`, `usb_ports`) could include
   another board's debug harness: any device that enumerated in the window
   after an actuation was attributed to the actuated board, so a harness
