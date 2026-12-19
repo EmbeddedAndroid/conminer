@@ -96,6 +96,16 @@ changes behaviour without adding an entry (§14.9).
 
 ### Fixed
 
+- A flash failed whenever anything called `diagnose` (the dashboard's power
+  sweep does, every few seconds): its USB liveness probe sent GET_DESCRIPTOR
+  to every device on the host, and one landing on a QDL gadget mid-Firehose
+  knocks the board out of EDL. `flash` now holds the board's actuation slot
+  like `power` and `boot_mode` (`actuation_status` shows it, a second
+  actuation is refused), and USB scans leave alone the ports of a board
+  with an actuation in flight and any recovery gadget a program such as
+  qdl has claimed through usbfs. Neither reads as a zombie; a claimed QDL
+  gadget is still a board in EDL, and a skipped one only for its own
+  board (report #42).
 - Gemini function calling (the Antigravity CLI) rejected the whole tool list
   because a few arguments had no single JSON Schema `type`:
   `annotate_template.verdict` (a type list with a null enum value),

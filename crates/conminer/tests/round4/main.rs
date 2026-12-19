@@ -150,7 +150,7 @@ fn r4_the_not_in_edl_claim_is_conditioned_on_a_settled_probe() {
     // And the flag path must consult the watched probe, not a bare scan --
     // scoped to this board's ports since 2026-08-16.
     assert!(
-        src.contains("conminer_core::usb::watch_for_edl_on_ports(edl_settle, &ports)"),
+        src.contains("watch_for_edl_on_ports(ctx, &own_ids, edl_settle, &ports)"),
         "off must use the watching probe, on this board's ports"
     );
 }
@@ -202,11 +202,11 @@ fn r4_a_listed_but_dead_gadget_is_reported_not_described_as_a_clean_bus() {
     // attempts, not outcomes, and the response contradicted the hardware. What
     // the caller needs is what is on the bus NOW.
     assert!(
-        src.contains("let remaining = stale_qdl_on_bus();"),
+        src.contains("let remaining = stale_qdl_on_bus(ctx, &own_ids);"),
         "the outcome must come from a fresh scan, not from the sweep's return value"
     );
     assert!(
-        src.contains("\"stale_qdl_remaining\": stale_qdl_on_bus()"),
+        src.contains("\"stale_qdl_remaining\": stale_qdl_on_bus(ctx, &own_ids)"),
         "and that measured number belongs in the response"
     );
     assert!(
@@ -1563,7 +1563,7 @@ fn r5_every_off_path_sweeps_the_entries_the_board_left_behind() {
         .find("if action == \"off\" && !was_talking")
         .expect("the already-silent branch must exist");
     let sweep = src[branch..]
-        .find("let swept = sweep_usb_zombies();")
+        .find("let swept = sweep_usb_zombies(ctx, &own_ids);")
         .expect("it must sweep");
     let report = src[branch..]
         .find("\"usb_zombies_remaining\"")
@@ -1575,7 +1575,7 @@ fn r5_every_off_path_sweeps_the_entries_the_board_left_behind() {
 
     // The confirmed-off path already swept; both must still be there.
     assert!(
-        src.matches("sweep_usb_zombies()").count() >= 3,
+        src.matches("sweep_usb_zombies(ctx, &own_ids)").count() >= 3,
         "confirmed-off, stale-QDL, and already-silent are three distinct paths"
     );
 

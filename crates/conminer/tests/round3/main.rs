@@ -39,7 +39,7 @@ fn r1_off_is_not_verified_while_a_live_qdl_gadget_answers() {
     // ...and scoped to THIS board's ports (2026-08-16): a bench-mate sitting in
     // download mode must not decide what happens to a board that powered down.
     assert!(
-        src.contains("conminer_core::usb::watch_for_edl_on_ports(edl_settle, &ports)"),
+        src.contains("watch_for_edl_on_ports(ctx, &own_ids, edl_settle, &ports)"),
         "and it must be the watching probe, on this board's ports, not one sample taken in the gap"
     );
     let success = src

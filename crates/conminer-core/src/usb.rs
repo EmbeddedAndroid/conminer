@@ -55,6 +55,22 @@ pub enum Liveness {
     /// Could not be asked -- no permission, no node, no usbfs. Says nothing
     /// about the device, and must never be reported as either of the above.
     Unknown,
+    /// A recovery gadget a program holds through usbfs, so deliberately not
+    /// asked (report #42). Not a zombie, and a QDL gadget in this state is a
+    /// board in EDL, even when the claim outlives a hung flasher.
+    Busy,
+    /// On the ports of a board with an actuation in flight, so deliberately
+    /// not asked (report #42). Not a zombie; a QDL gadget in this state counts
+    /// as EDL only for a question scoped to those ports, because unprobed it
+    /// may as well be a stale entry.
+    Spared,
+}
+
+/// Is this one of the [`default_recovery_signatures`] flashing gadgets?
+pub fn is_recovery_id(vendor_id: u16, product_id: u16) -> bool {
+    default_recovery_signatures()
+        .iter()
+        .any(|s| s.matches(vendor_id, product_id))
 }
 
 /// Is this vendor/product pair the Qualcomm emergency-download gadget?
@@ -92,15 +108,23 @@ impl UsbDevice {
     pub fn undetermined(&self) -> bool {
         self.liveness == Liveness::Unknown
     }
+
+    /// Held by a program, left unprobed on purpose.
+    pub fn busy(&self) -> bool {
+        self.liveness == Liveness::Busy
+    }
 }
 
-/// A board is in EDL only if a QDL gadget is present AND still answering.
+/// A board is in EDL only if a QDL gadget is present AND still answering, or
+/// a flasher holds it.
 ///
 /// The liveness half is not pedantry: a stale 9008 left behind by a previous
 /// session would otherwise report "in EDL" for a board that is powered off, and
 /// the caller's next move (flash it) would target nothing.
 pub fn in_edl(devices: &[UsbDevice]) -> bool {
-    devices.iter().any(|d| d.is_qdl() && d.responsive())
+    devices
+        .iter()
+        .any(|d| d.is_qdl() && (d.responsive() || d.busy()))
 }
 
 /// Is THIS BOARD in EDL -- a live QDL gadget on its own hub ports?
@@ -118,9 +142,14 @@ pub fn in_edl_on_ports(devices: &[UsbDevice], ports: &[String]) -> bool {
     if ports.is_empty() {
         return in_edl(devices);
     }
-    devices
-        .iter()
-        .any(|d| d.is_qdl() && d.responsive() && on_ports(d, ports))
+    devices.iter().any(|d| {
+        d.is_qdl()
+            && matches!(
+                d.liveness,
+                Liveness::Alive | Liveness::Busy | Liveness::Spared
+            )
+            && on_ports(d, ports)
+    })
 }
 
 /// A recovery-gadget signature: a USB vendor id and an OPTIONAL product id.
@@ -495,24 +524,6 @@ pub fn watch_for_edl(window: std::time::Duration) -> EdlProbe {
     })
 }
 
-/// `watch_for_edl`, attributed to ONE board's hub ports.
-///
-/// With no ports known the answer is the bus-wide one, exactly as
-/// `in_edl_on_ports` does -- and for the same reason: "some board on this bench
-/// is in EDL" must not decide what happens to THIS board. Measured risk: an
-/// `off` verifier that asked the whole bus would have taken any bench-mate's
-/// download mode as its own and escalated to reset-then-off against a board
-/// that had simply powered down.
-pub fn watch_for_edl_on_ports(window: std::time::Duration, ports: &[String]) -> EdlProbe {
-    watch_for_edl_on_ports_with(
-        scan,
-        window,
-        std::time::Duration::from_millis(500),
-        std::thread::sleep,
-        ports,
-    )
-}
-
 /// `watch_for_edl` with the bus and the clock injected, so the timing behaviour
 /// is testable without hardware.
 pub fn watch_for_edl_with(
@@ -628,61 +639,153 @@ fn device_answers(handle: &nusb::Device) -> bool {
 /// Enumerate USB, probing each device to see whether it still answers.
 ///
 /// The probe is a descriptor read: cheap, read-only, and exactly the operation
-/// that fails on a zombie while succeeding on anything real.
-#[cfg(target_os = "linux")]
+/// that fails on a zombie while succeeding on anything real. It is NOT harmless
+/// to a device in the middle of a transfer, see [`scan_sparing`].
 pub fn scan() -> Vec<UsbDevice> {
-    if let Some(fixture) = fixture_scan() {
+    scan_sparing(&[])
+}
+
+/// [`scan`], without sending anything to a device that is busy.
+///
+/// A control transfer to a QDL gadget in the middle of a Firehose write lands
+/// mid-stream and knocks it out of EDL: report #42, where a dashboard power
+/// sweep calling `diagnose` every ~12 s killed every SPI-NOR flash of a Glymur
+/// CRD. Two kinds of device are therefore never probed:
+///
+///   * one on `spare_ports` (a subtree, as in [`on_ports`]): the ports of a
+///     board with an actuation in flight. [`Liveness::Spared`].
+///   * a recovery gadget ([`is_recovery_id`]) a userspace program has claimed
+///     (an interface bound to `usbfs`, as qdl does while it talks to it).
+///     [`Liveness::Busy`]. Other claimed devices are still probed: an adb
+///     server keeps its claim on a dead gadget, and that is the zombie the
+///     sweep exists for.
+#[cfg(target_os = "linux")]
+pub fn scan_sparing(spare_ports: &[String]) -> Vec<UsbDevice> {
+    if let Some(fixture) = fixture_scan_sparing(spare_ports) {
         return fixture;
     }
     let Ok(list) = nusb::list_devices() else {
         return Vec::new();
     };
     list.map(|d| {
-        // OPENING IS NOT ENOUGH. A zombie opens fine -- the kernel still holds
-        // its cached descriptors -- so `open().is_ok()` reported a dead
-        // 18d1:d002 as responsive and `usb_zombies` stayed 0 while lsusb showed
-        // the ghost. Liveness means the DEVICE answers, which requires actually
-        // talking to it: a GET_DESCRIPTOR control transfer, the same request
-        // that fails "Resource temporarily unavailable" on a stale entry.
-        //
-        // AN OPEN FAILURE IS NOT A DEATH CERTIFICATE. `open().ok()...
-        // unwrap_or(false)` used to fold every possible error into "dead", so a
-        // container without permission on /dev/bus/usb would have reported the
-        // entire bench as ghosts. Only ENODEV -- usbfs has the node but the
-        // device behind it is gone -- is evidence of death; EACCES and a missing
-        // node mean we could not ask, which is its own answer.
-        let liveness = match d.open() {
-            Ok(h) => {
-                if device_answers(&h) {
-                    Liveness::Alive
-                } else {
-                    // We held it open and it did not answer: that is the zombie.
-                    Liveness::Dead
-                }
-            }
-            Err(e) => match e.raw_os_error() {
-                Some(libc::ENODEV) => Liveness::Dead,
-                _ => Liveness::Unknown,
-            },
-        };
+        let port_path = d
+            .sysfs_path()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let recovery = is_recovery_id(d.vendor_id(), d.product_id());
+        let liveness = liveness_without_disturbing(
+            d.sysfs_path(),
+            recovery,
+            port_path.as_deref(),
+            spare_ports,
+            || probe(&d),
+        );
         UsbDevice {
             vendor_id: d.vendor_id(),
             product_id: d.product_id(),
             bus: d.bus_number(),
             address: d.device_address(),
-            port_path: d
-                .sysfs_path()
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned()),
+            port_path,
             liveness,
         }
     })
     .collect()
 }
 
+/// Open the device and ask it for its descriptor.
+#[cfg(target_os = "linux")]
+fn probe(d: &nusb::DeviceInfo) -> Liveness {
+    // OPENING IS NOT ENOUGH. A zombie opens fine: the kernel still holds
+    // its cached descriptors, so `open().is_ok()` reported a dead
+    // 18d1:d002 as responsive and `usb_zombies` stayed 0 while lsusb showed
+    // the ghost. Liveness means the DEVICE answers, which requires actually
+    // talking to it: a GET_DESCRIPTOR control transfer, the same request
+    // that fails "Resource temporarily unavailable" on a stale entry.
+    //
+    // AN OPEN FAILURE IS NOT A DEATH CERTIFICATE. `open().ok()...
+    // unwrap_or(false)` used to fold every possible error into "dead", so a
+    // container without permission on /dev/bus/usb would have reported the
+    // entire bench as ghosts. Only ENODEV (usbfs has the node but the
+    // device behind it is gone) is evidence of death; EACCES and a missing
+    // node mean we could not ask, which is its own answer.
+    match d.open() {
+        Ok(h) => {
+            if device_answers(&h) {
+                Liveness::Alive
+            } else {
+                // We held it open and it did not answer: that is the zombie.
+                Liveness::Dead
+            }
+        }
+        Err(e) => match e.raw_os_error() {
+            Some(libc::ENODEV) => Liveness::Dead,
+            _ => Liveness::Unknown,
+        },
+    }
+}
+
+/// The liveness of one device, calling `probe` only when that cannot disturb
+/// it. `dev_dir` is the device's sysfs directory, `recovery` whether it is a
+/// flashing gadget ([`is_recovery_id`]).
+pub fn liveness_without_disturbing(
+    dev_dir: &std::path::Path,
+    recovery: bool,
+    port_path: Option<&str>,
+    spare_ports: &[String],
+    probe: impl FnOnce() -> Liveness,
+) -> Liveness {
+    if port_path.is_some_and(|p| port_on_any(p, spare_ports)) {
+        return Liveness::Spared;
+    }
+    if recovery && claimed_by_userspace(dev_dir) {
+        return Liveness::Busy;
+    }
+    probe()
+}
+
+/// Does a userspace program hold one of this device's interfaces?
+///
+/// usbfs binds itself as the interface's driver for as long as a claim lasts,
+/// so `<dev>/<dev>:<cfg>.<if>/driver` names `usbfs` exactly while qdl, fastboot
+/// or adb is talking to it.
+pub fn claimed_by_userspace(dev_dir: &std::path::Path) -> bool {
+    let Some(name) = dev_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+    else {
+        return false;
+    };
+    let prefix = format!("{name}:");
+    let Ok(entries) = std::fs::read_dir(dev_dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.file_name().to_string_lossy().starts_with(&prefix)
+            && std::fs::read_link(e.path().join("driver"))
+                .ok()
+                .and_then(|t| t.file_name().map(|n| n == "usbfs"))
+                .unwrap_or(false)
+    })
+}
+
 #[cfg(not(target_os = "linux"))]
-pub fn scan() -> Vec<UsbDevice> {
-    fixture_scan().unwrap_or_default()
+pub fn scan_sparing(spare_ports: &[String]) -> Vec<UsbDevice> {
+    fixture_scan_sparing(spare_ports).unwrap_or_default()
+}
+
+/// The fixture bus as [`scan_sparing`] sees it: a row's `live` is what a probe
+/// would answer, so a spared row was never asked.
+fn fixture_scan_sparing(spare_ports: &[String]) -> Option<Vec<UsbDevice>> {
+    let mut devices = fixture_scan()?;
+    for d in &mut devices {
+        if d.port_path
+            .as_deref()
+            .is_some_and(|p| port_on_any(p, spare_ports))
+        {
+            d.liveness = Liveness::Spared;
+        }
+    }
+    Some(devices)
 }
 
 /// A bus described by a file instead of the host: `CONMINER_USB_FIXTURE=<path>`.
@@ -1124,16 +1227,16 @@ mod tests {
     /// Guards the shape of the probe itself, not just its outputs.
     #[test]
     fn an_open_failure_is_not_collapsed_into_death() {
-        // Scoped to `scan` and with the needle assembled at runtime, because a
+        // Scoped to `probe` and with the needle assembled at runtime, because a
         // whole-file search for a literal MATCHES THIS TEST'S OWN TEXT and
         // passes or fails on itself. (Which it duly did, first time out.)
         let src = include_str!("usb.rs");
         let scan = src
-            .split("pub fn scan() -> Vec<UsbDevice> {")
+            .split("fn probe(d: &nusb::DeviceInfo) -> Liveness {")
             .nth(1)
-            .expect("scan must exist");
+            .expect("probe must exist");
         let scan = &scan[..scan.find("\n}").unwrap_or(scan.len())];
-        // Comments stripped: the comment above `scan` QUOTES the old expression
+        // Comments stripped: the comment in `probe` QUOTES the old expression
         // to explain why it was wrong, and a gate that reads prose fails on the
         // documentation of the very bug it guards. Look at the code.
         let code: String = scan
@@ -1158,5 +1261,115 @@ mod tests {
             code.contains("Liveness::Unknown"),
             "and everything else must land in Unknown"
         );
+    }
+    fn sysfs_device(
+        root: &std::path::Path,
+        name: &str,
+        driver: Option<&str>,
+    ) -> std::path::PathBuf {
+        let dev = root.join(name);
+        let intf = dev.join(format!("{name}:1.0"));
+        std::fs::create_dir_all(&intf).unwrap();
+        if let Some(drv) = driver {
+            let target = root.join("drivers").join(drv);
+            std::fs::create_dir_all(&target).unwrap();
+            std::os::unix::fs::symlink(&target, intf.join("driver")).unwrap();
+        }
+        dev
+    }
+
+    #[test]
+    fn a_device_a_program_has_claimed_is_never_probed() {
+        let root = tempfile::tempdir().unwrap();
+        let qdl = sysfs_device(root.path(), "1-2.2", Some("usbfs"));
+        let probed = std::cell::Cell::new(false);
+        let l = liveness_without_disturbing(&qdl, true, Some("1-2.2"), &[], || {
+            probed.set(true);
+            Liveness::Dead
+        });
+        assert!(
+            !probed.get(),
+            "a GET_DESCRIPTOR mid-Firehose knocks the board out of EDL"
+        );
+        assert_eq!(l, Liveness::Busy);
+        assert!(claimed_by_userspace(&qdl));
+    }
+
+    #[test]
+    fn a_claimed_device_that_is_not_a_flashing_gadget_is_still_probed() {
+        let root = tempfile::tempdir().unwrap();
+        // An adb server keeps its claim on a dead gadget: that is a zombie.
+        let adb = sysfs_device(root.path(), "1-2.2", Some("usbfs"));
+        let l = liveness_without_disturbing(&adb, false, Some("1-2.2"), &[], || Liveness::Dead);
+        assert_eq!(l, Liveness::Dead);
+        assert!(!is_recovery_id(0x18d1, 0xd002));
+        assert!(is_recovery_id(QCOM_VID, 0x9008));
+        assert!(is_recovery_id(0x18d1, 0xd00d));
+    }
+
+    #[test]
+    fn a_device_on_a_busy_boards_ports_is_never_probed() {
+        let root = tempfile::tempdir().unwrap();
+        let idle = sysfs_device(root.path(), "1-2.2", None);
+        let probed = std::cell::Cell::new(false);
+        let l = liveness_without_disturbing(&idle, false, Some("1-2.2"), &["1-2".into()], || {
+            probed.set(true);
+            Liveness::Alive
+        });
+        assert!(!probed.get());
+        assert_eq!(l, Liveness::Spared);
+    }
+
+    #[test]
+    fn an_unclaimed_device_elsewhere_is_still_probed() {
+        let root = tempfile::tempdir().unwrap();
+        // A kernel driver is not a userspace claim.
+        let ftdi = sysfs_device(root.path(), "1-2.11", Some("ftdi_sio"));
+        let l = liveness_without_disturbing(&ftdi, true, Some("1-2.11"), &["1-2.1".into()], || {
+            Liveness::Dead
+        });
+        assert_eq!(
+            l,
+            Liveness::Dead,
+            "zombie detection must keep working off the busy ports"
+        );
+        assert!(!claimed_by_userspace(&ftdi));
+    }
+
+    #[test]
+    fn a_busy_qdl_gadget_is_a_board_in_edl_and_not_a_zombie() {
+        let busy = UsbDevice {
+            vendor_id: QCOM_VID,
+            product_id: 0x9008,
+            bus: 1,
+            address: 5,
+            port_path: Some("1-2.2".into()),
+            liveness: Liveness::Busy,
+        };
+        let ports = vec!["1-2.2".to_string()];
+        assert!(in_edl(std::slice::from_ref(&busy)));
+        assert!(in_edl_on_ports(std::slice::from_ref(&busy), &ports));
+        assert!(!busy.is_zombie());
+        assert!(zombies(std::slice::from_ref(&busy)).is_empty());
+    }
+
+    #[test]
+    fn a_spared_qdl_gadget_is_edl_only_on_its_own_ports() {
+        // Unprobed, it may be a stale entry another board left behind: a board
+        // with no ports declared must not take it as its own EDL.
+        let spared = UsbDevice {
+            vendor_id: QCOM_VID,
+            product_id: 0x9008,
+            bus: 1,
+            address: 5,
+            port_path: Some("1-2.2".into()),
+            liveness: Liveness::Spared,
+        };
+        let one = std::slice::from_ref(&spared);
+        assert!(!in_edl(one));
+        assert!(!in_edl_on_ports(one, &[]));
+        assert!(in_edl_on_ports(one, &["1-2.2".to_string()]));
+        assert!(!in_edl_on_ports(one, &["1-2.3".to_string()]));
+        assert!(zombies(one).is_empty());
     }
 }

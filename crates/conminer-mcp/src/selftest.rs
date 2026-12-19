@@ -1246,9 +1246,11 @@ fn my_zombies(v: &Value) -> u64 {
 /// already known, so a bench that moves a cable ends up with a stale entry at
 /// worst -- never with another board's port.
 fn learn_usb_ports(r: &Run) {
-    let found: Vec<String> = conminer_core::usb::scan()
+    let own: Vec<i64> = r.consoles.iter().map(|c| c.id).collect();
+    let others = crate::tools::busy_usb_ports(r.ctx, &own);
+    let found: Vec<String> = conminer_core::usb::scan_sparing(&others)
         .into_iter()
-        .filter(|d| d.is_qdl() && !d.is_zombie())
+        .filter(|d| d.is_qdl() && !d.is_zombie() && !conminer_core::usb::on_ports(d, &others))
         .filter_map(|d| d.port_path)
         .collect();
     if found.is_empty() {

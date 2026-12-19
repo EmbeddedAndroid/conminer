@@ -322,6 +322,17 @@ impl Context {
             .any(|k| !ids.contains(k))
     }
 
+    /// Every console with an actuation in flight.
+    pub fn actuating_ids(&self) -> Vec<i64> {
+        self.inner
+            .actuations
+            .lock()
+            .expect("actuations")
+            .keys()
+            .copied()
+            .collect()
+    }
+
     /// What is actuating on this console right now, if anything.
     pub fn actuation_in_flight(&self, id: i64) -> Option<InFlight> {
         self.inner

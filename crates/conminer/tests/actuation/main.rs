@@ -2,9 +2,9 @@
 //! paths of `power` -- exercised against a bus described by
 //! `CONMINER_USB_FIXTURE` instead of a board wedged in download mode.
 //!
-//! ONE TEST, SEQUENTIAL SCENARIOS, ON PURPOSE. The fixture is an environment
-//! variable, so it is process-wide; two scenarios in parallel threads would each
-//! see the other's bus. Every scenario here writes its own bus first.
+//! The fixture is an environment variable, so it is process-wide; two scenarios
+//! in parallel threads would each see the other's bus. Every scenario writes
+//! its own bus first, and every test that does holds `BUS`.
 
 use conminer_core::config::Config;
 use conminer_core::framer::ProfileSet;
@@ -117,6 +117,9 @@ fn bus(dir: &std::path::Path, devices: Value) -> std::path::PathBuf {
     path
 }
 
+/// Held by every test that writes the bus: the fixture is process-wide.
+static BUS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn qdl_gadget_on(port: &str) -> Value {
     json!({"vendor_id": 0x05c6, "product_id": 0x9008, "bus": 2, "address": 3,
            "port_path": port, "live": true})
@@ -124,6 +127,7 @@ fn qdl_gadget_on(port: &str) -> Value {
 
 #[test]
 fn the_edl_paths_of_power_off() {
+    let _bus_lock = BUS.lock().unwrap_or_else(|e| e.into_inner());
     // ---- Scenario 1: report #12 / #14. The board is alive in EDL on ITS OWN
     // port. `off` must escalate -- and answer NOW, not after the escalation.
     let rig = Rig::with_config(cfg());
@@ -554,4 +558,109 @@ fn acquire_refuses_a_device_and_a_target_at_once() {
     let (ap, _) = two_console_board(&rig, "2.4");
     let e = rig.err("acquire", json!({"device": ap, "target": "2.4"}));
     assert_eq!(e["code"], "INVALID_ARGUMENT", "{e}");
+}
+
+/// Report #42: a flash is an actuation, and while it runs nothing on the host
+/// probes its board's USB.
+///
+/// The flash hook ran outside the in-flight registry, so `actuation_status`
+/// said idle, a `power` on the same board was accepted mid-write, and a
+/// `diagnose` of ANY board probed the flashing board's QDL gadget. A probe that
+/// lands mid-Firehose fails (here: `live: false`), so it counted the gadget as a
+/// zombie, which is also what the zombie sweep resets.
+#[test]
+fn a_running_flash_is_an_actuation_and_its_usb_is_left_alone() {
+    let _bus_lock = BUS.lock().unwrap_or_else(|e| e.into_inner());
+    const OTHER: &str = "/dev/serial/by-id/usb-Fixture_Other-if00-port0";
+    let hook_dir = tempfile::tempdir().unwrap();
+    let hook = hook_dir.path().join("flash-hook");
+    let gate = hook_dir.path().join("done");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nwhile [ ! -e {} ]; do sleep 0.05; done\n",
+            gate.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // Lets the hook finish however this test ends, so a failure leaves no
+    // orphaned hook behind.
+    struct Release(std::path::PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, "");
+            std::env::remove_var("CONMINER_USB_FIXTURE");
+        }
+    }
+    let release = Release(gate.clone());
+    let mut c = cfg();
+    c.hooks.flash_timeout_s = 30;
+    c.devices.get_mut(AP).unwrap().hooks.flash = Some(format!("{} {{image}}", hook.display()));
+    let rig = Rig::with_config(c);
+    rig.board("fixture");
+    {
+        let mut reg = Registry::open(&rig.dir).unwrap();
+        let o = reg
+            .upsert_device(OTHER, None, IdentityKind::ById, None, 0)
+            .unwrap();
+        reg.set_target(o.id, Some("other")).unwrap();
+        reg.set_state(o.id, "listening").unwrap();
+    }
+    // The board's gadget, mid-write: a descriptor read would fail.
+    let mut gadget = qdl_gadget_on(BOARD_PORT);
+    gadget["live"] = json!(false);
+    let _bus = bus(&rig.dir, json!([gadget]));
+
+    let ghosts = |rig: &Rig| {
+        let d = rig.call("diagnose", json!({"device": OTHER, "wait_ms": 100}));
+        d["usb_zombies_elsewhere"].as_u64().unwrap_or(0) + d["usb_zombies"].as_u64().unwrap_or(0)
+    };
+    assert_eq!(
+        ghosts(&rig),
+        1,
+        "with no flash running the dead gadget is a zombie"
+    );
+
+    let flasher = Handler::new(rig.h.context().clone());
+    let flash = std::thread::spawn(move || {
+        let req: Request = serde_json::from_value(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "flash", "arguments": {"device": AP, "image": "img"}}
+        }))
+        .unwrap();
+        flasher.handle(req).expect("a reply").result.unwrap()
+    });
+
+    let t0 = std::time::Instant::now();
+    let in_flight = loop {
+        let s = rig.call("actuation_status", json!({"device": AP}));
+        if !s["in_flight"].is_null() {
+            break s["in_flight"].clone();
+        }
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(10),
+            "a running flash never showed as in flight: {s}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(in_flight["tool"], "flash", "{in_flight}");
+    let e = rig.err("power", json!({"target": "fixture", "action": "off"}));
+    assert_eq!(e["code"], "ACTUATION_IN_FLIGHT", "{e}");
+    assert_eq!(
+        ghosts(&rig),
+        0,
+        "diagnosing another board must not probe the flashing board's gadget"
+    );
+    let own = rig.call("diagnose", json!({"device": AP, "wait_ms": 100}));
+    assert_eq!(
+        own["edl"], true,
+        "an unprobed gadget of a board being flashed is a board in EDL: {own}"
+    );
+
+    drop(release);
+    let r = flash.join().unwrap();
+    assert_eq!(r["isError"], false, "flash failed: {r}");
+    let s = rig.call("actuation_status", json!({"device": AP}));
+    assert!(s["in_flight"].is_null(), "{s}");
 }

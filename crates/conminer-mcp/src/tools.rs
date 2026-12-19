@@ -4033,7 +4033,7 @@ pub fn registry() -> &'static [Tool] {
                 let power_state = probe_power_state(ctx, &d);
                 // Out-of-band truth: the console cannot report EDL, because in
                 // EDL it says nothing at all.
-                let usb = conminer_core::usb::scan();
+                let usb = usb_scan(ctx, &[]);
                 // §L6. A ZOMBIE BELONGS TO A PORT, NOT TO THE BENCH.
                 //
                 // Matching ran bus-wide, so the ADP's abandoned ADB gadget --
@@ -5314,11 +5314,26 @@ pub fn registry() -> &'static [Tool] {
                         "lease_check": lease_check,
                     }));
                 }
+                // A flash is an actuation like any other: one per board, and
+                // while it runs nothing else on this host may probe the
+                // board's USB (report #42).
+                let consoles = board_siblings(ctx, &d);
+                let in_flight = ctx.begin_actuation("flash", &image, &consoles)?;
                 let result = block_on(hooks::run(
                     &template,
                     &[("image", &image), ("device", &name)],
                     timeout,
-                ))?;
+                ));
+                let ids: Vec<i64> = consoles.iter().map(|c| c.id).collect();
+                ctx.record_actuation_outcome(&ids, json!({
+                    "tool": "flash",
+                    "action": image,
+                    "device": d.display_name(),
+                    "ok": result.is_ok(),
+                    "finished_ms": ctx.now(),
+                }));
+                drop(in_flight);
+                let result = result?;
 
                 let now = ctx.now();
                 let meta = json!({
@@ -8971,23 +8986,87 @@ fn broker_read_path(ctx: &Context, d: &DeviceRow) -> (std::path::PathBuf, String
     )
 }
 
-/// Clear USB entries that are listed but no longer answer.
+/// The USB ports of every board with an actuation in flight, except the
+/// consoles in `own` (the caller's own board).
 ///
-/// Presence is not liveness: a device whose descriptors the hub still caches
-/// looks identical to a live one in `lsusb`, and any automation keying on
-/// presence for "the board is up" or "the board is in EDL" is then wrong. Best
-/// effort -- a device this dead may refuse a reset too, and the honest outcomes
-/// are a count of what was cleared and a warning naming what was not.
+/// A busy port that is, or is a hub above, one of the caller's own ports is
+/// dropped too: sparing it would blind the caller to its own board.
+pub(crate) fn busy_usb_ports(ctx: &Context, own: &[i64]) -> Vec<String> {
+    let busy: Vec<i64> = ctx
+        .actuating_ids()
+        .into_iter()
+        .filter(|id| !own.contains(id))
+        .collect();
+    if busy.is_empty() {
+        return Vec::new();
+    }
+    let rows = ctx.registry().all_devices().unwrap_or_default();
+    let ports_of = |ids: &[i64]| -> Vec<String> {
+        rows.iter()
+            .filter(|r| ids.contains(&r.id))
+            .flat_map(|r| declared_usb_ports(ctx, r))
+            .collect()
+    };
+    let mine = ports_of(own);
+    let mut ports = ports_of(&busy);
+    ports.retain(|p| {
+        !mine.iter().any(|m| {
+            m == p
+                || m.strip_prefix(p.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+    });
+    ports.sort();
+    ports.dedup();
+    ports
+}
+
+/// [`conminer_core::usb::scan`], leaving alone every device on a board that
+/// another actuation is driving (report #42).
+fn usb_scan(ctx: &Context, own: &[i64]) -> Vec<conminer_core::usb::UsbDevice> {
+    conminer_core::usb::scan_sparing(&busy_usb_ports(ctx, own))
+}
+
+/// [`conminer_core::usb::watch_for_edl_on_ports_with`] on [`usb_scan`],
+/// attributed to ONE board's hub ports.
+///
+/// With no ports known the answer is the bus-wide one, as `in_edl_on_ports`
+/// does, and for the same reason: "some board on this bench is in EDL" must
+/// not decide what happens to THIS board. An `off` verifier that asked the
+/// whole bus would take a bench-mate's download mode as its own and escalate
+/// to reset-then-off against a board that had simply powered down.
+fn watch_for_edl_on_ports(
+    ctx: &Context,
+    own: &[i64],
+    window: std::time::Duration,
+    ports: &[String],
+) -> conminer_core::usb::EdlProbe {
+    conminer_core::usb::watch_for_edl_on_ports_with(
+        || usb_scan(ctx, own),
+        window,
+        std::time::Duration::from_millis(500),
+        std::thread::sleep,
+        ports,
+    )
+}
+
 /// QDL gadgets currently listed on the bus but not answering.
-fn stale_qdl_on_bus() -> usize {
-    conminer_core::usb::scan()
+fn stale_qdl_on_bus(ctx: &Context, own: &[i64]) -> usize {
+    usb_scan(ctx, own)
         .iter()
         .filter(|d| d.is_qdl() && d.is_zombie())
         .count()
 }
 
-fn sweep_usb_zombies() -> usize {
-    let devices = conminer_core::usb::scan();
+/// Clear USB entries that are listed but no longer answer.
+///
+/// Presence is not liveness: a device whose descriptors the hub still caches
+/// looks identical to a live one in `lsusb`, and any automation keying on
+/// presence for "the board is up" or "the board is in EDL" is then wrong. Best
+/// effort: a device this dead may refuse a reset too, and the honest outcomes
+/// are a count of what was cleared and a warning naming what was not.
+fn sweep_usb_zombies(ctx: &Context, own: &[i64]) -> usize {
+    let devices = usb_scan(ctx, own);
     let ghosts = conminer_core::usb::zombies(&devices);
     if ghosts.is_empty() {
         return 0;
@@ -9040,6 +9119,9 @@ fn verify_power_effect(
 ) -> (Value, Option<Escalation>) {
     use conminer_core::hooks;
     use std::time::{Duration, Instant};
+    let own_ids: Vec<i64> = std::iter::once(d.id)
+        .chain(watched.iter().map(|w| w.id))
+        .collect();
 
     // How long to allow. A board that boots slowly is not a failure. All four
     // windows are config knobs (`[hooks]`), because they are hardware timings:
@@ -9212,7 +9294,7 @@ fn verify_power_effect(
                 // answer is actually available.
                 polls += 1;
                 if polls % 4 == 0
-                    && conminer_core::usb::in_edl_on_ports(&conminer_core::usb::scan(), &ports)
+                    && conminer_core::usb::in_edl_on_ports(&usb_scan(ctx, &own_ids), &ports)
                 {
                     edl_during_watch = true;
                     break;
@@ -9248,10 +9330,10 @@ fn verify_power_effect(
             stale_qdl: 0,
         }
     } else if action == "off" {
-        conminer_core::usb::watch_for_edl_on_ports(edl_settle, &ports)
+        watch_for_edl_on_ports(ctx, &own_ids, edl_settle, &ports)
     } else {
         conminer_core::usb::EdlProbe {
-            in_edl: conminer_core::usb::in_edl_on_ports(&conminer_core::usb::scan(), &ports),
+            in_edl: conminer_core::usb::in_edl_on_ports(&usb_scan(ctx, &own_ids), &ports),
             waited_ms: 0,
             settled: false,
             stale_qdl: 0,
@@ -9281,7 +9363,7 @@ fn verify_power_effect(
         // hub never saw a detach (a faulty Type-C controller). A stale entry
         // makes the next EDL or flash session target a device that is not there,
         // so clearing it is conminer's job, not a note in a runbook.
-        let cleared = sweep_usb_zombies();
+        let cleared = sweep_usb_zombies(ctx, &own_ids);
         if cleared > 0 {
             return (
                 json!({
@@ -9358,8 +9440,7 @@ fn verify_power_effect(
             let off_ms = t1.elapsed().as_millis() as u64;
             ctx.set_actuation_phase(ids, "escalation: settling (8 s)");
             std::thread::sleep(Duration::from_secs(8));
-            let still_edl =
-                conminer_core::usb::in_edl_on_ports(&conminer_core::usb::scan(), &ports);
+            let still_edl = conminer_core::usb::in_edl_on_ports(&usb_scan(ctx, ids), &ports);
             json!({
                 "verified": !still_edl,
                 "action": action_owned,
@@ -9444,8 +9525,8 @@ fn verify_power_effect(
                 // fails, so that number counts attempts, not outcomes, and the
                 // response contradicted the hardware. Counting exit codes instead of
                 // checking effects is the exact bug this verifier exists to avoid.
-                sweep_usb_zombies();
-                let remaining = stale_qdl_on_bus();
+                sweep_usb_zombies(ctx, &own_ids);
+                let remaining = stale_qdl_on_bus(ctx, &own_ids);
                 let outcome = if remaining == 0 {
                     "conminer cleared it; the bus is clean now".to_string()
                 } else {
@@ -9487,8 +9568,8 @@ fn verify_power_effect(
         // and unanswering -- conminer reported `usb_zombies: 1` and left it
         // there. Detecting a mess for the operator and not clearing it is half a
         // job; the next flash or EDL session is the one that pays.
-        let swept = sweep_usb_zombies();
-        let ghosts_left = conminer_core::usb::zombies(&conminer_core::usb::scan()).len();
+        let swept = sweep_usb_zombies(ctx, &own_ids);
+        let ghosts_left = conminer_core::usb::zombies(&usb_scan(ctx, &own_ids)).len();
         // Measured on the ADP: a truly dead entry survives both a USBDEVFS reset
         // and the kernel's own logical disconnect, because that board's Type-C
         // controller never signals detach. Naming the remedy beats reporting a
@@ -9513,7 +9594,7 @@ fn verify_power_effect(
                 "stale_qdl_entries": edl.stale_qdl,
                 "usb_zombies_cleared": swept,
                 "usb_zombies_remaining": ghosts_left,
-                "stale_qdl_remaining": stale_qdl_on_bus(),
+                "stale_qdl_remaining": stale_qdl_on_bus(ctx, &own_ids),
                 "why": format!(
                     "cannot confirm: this console was already silent before the action \
                      (a board idle at a prompt looks exactly like one that is off). Check the \
@@ -9532,7 +9613,7 @@ fn verify_power_effect(
     // and returned "it may need physical attention" -- while diagnose, called
     // seconds later, knew exactly that the board was in EDL. An unrequested
     // power cycle is a state-destroying action on someone else's rig.
-    if conminer_core::usb::in_edl_on_ports(&conminer_core::usb::scan(), &ports) {
+    if conminer_core::usb::in_edl_on_ports(&usb_scan(ctx, &own_ids), &ports) {
         return (
             json!({
                 "verified": true,
